@@ -378,6 +378,22 @@ public class AiServiceClient {
         return getJson("/ai/memory/{userId}/facts", userId);
     }
 
+    public Map<String, Object> getAdminMemory(
+            String userId, String section, int page, String query, String path, String status, String factId) {
+        return aiServiceWebClient.get()
+                .uri(builder -> builder.path("/ai/memory/{userId}/admin/{section}")
+                        .queryParam("page", page)
+                        .queryParam("q", "{query}")
+                        .queryParam("path", "{path}")
+                        .queryParam("status", "{status}")
+                        .queryParam("factId", "{factId}")
+                        .build(userId, section, query, path, status, factId))
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, this::serviceError)
+                .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
+                .block();
+    }
+
     public Map<String, Object> reviseMemoryFact(String userId, String factId, Map<String, Object> request) {
         return aiServiceWebClient.put()
                 .uri("/ai/memory/{userId}/facts/{factId}", userId, factId)
