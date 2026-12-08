@@ -381,13 +381,17 @@ public class AiServiceClient {
     public Map<String, Object> getAdminMemory(
             String userId, String section, int page, String query, String path, String status, String factId) {
         return aiServiceWebClient.get()
-                .uri(builder -> builder.path("/ai/memory/{userId}/admin/{section}")
-                        .queryParam("page", page)
-                        .queryParam("q", "{query}")
-                        .queryParam("path", "{path}")
-                        .queryParam("status", "{status}")
-                        .queryParam("factId", "{factId}")
-                        .build(userId, section, query, path, status, factId))
+                .uri(builder -> {
+                    var uri = builder.path(userId == null ? "/ai/admin/memory/{section}"
+                                    : "/ai/memory/{userId}/admin/{section}")
+                            .queryParam("page", page)
+                            .queryParam("q", "{query}")
+                            .queryParam("path", "{path}")
+                            .queryParam("status", "{status}")
+                            .queryParam("factId", "{factId}");
+                    return userId == null ? uri.build(section, query, path, status, factId)
+                            : uri.build(userId, section, query, path, status, factId);
+                })
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, this::serviceError)
                 .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
