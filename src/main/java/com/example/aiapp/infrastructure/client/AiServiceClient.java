@@ -225,6 +225,7 @@ public class AiServiceClient {
                 .uri("/ai/memory/{userId}/structured", userId)
                 .bodyValue(request)
                 .retrieve()
+                .onStatus(HttpStatusCode::isError, this::serviceError)
                 .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {
                 })
                 .block();

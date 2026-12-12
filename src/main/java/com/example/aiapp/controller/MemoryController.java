@@ -46,6 +46,11 @@ public class MemoryController {
         return aiServiceClient.getMemory(String.valueOf(CurrentUserUtils.currentUserId()), conversationId);
     }
 
+    @GetMapping("/slot-catalog")
+    Map<String, Object> getSlotCatalog() {
+        return aiServiceClient.getJson("/ai/memory/slot-catalog");
+    }
+
     @GetMapping("/schema")
     Map<String, Object> schema() {
         return aiServiceClient.getMemorySchema(currentUserId());
