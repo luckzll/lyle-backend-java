@@ -10,6 +10,8 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -26,6 +28,19 @@ public class AdminMemoryController {
         this.users = users;
         this.ai = ai;
         this.audit = audit;
+    }
+
+    @GetMapping("/admin/memory/slot-catalog")
+    public Map<String, Object> slotCatalog() {
+        return ai.getJson("/ai/memory/slot-catalog");
+    }
+
+    @PostMapping("/admin/memory/slot-catalog/publish")
+    public Map<String, Object> publishSlotCatalog(@RequestBody Map<String, Object> request) {
+        Map<String, Object> result = ai.postJson("/ai/admin/memory/slot-catalog/publish", request);
+        audit.record(CurrentUserUtils.currentUserId(), "ADMIN_MEMORY_SLOT_CATALOG_PUBLISH",
+                "MEMORY_SLOT_CATALOG", String.valueOf(result.get("revision")));
+        return result;
     }
 
     @GetMapping({"/admin/users/{userId}/memory/{section:facts|writes|recalls}",
