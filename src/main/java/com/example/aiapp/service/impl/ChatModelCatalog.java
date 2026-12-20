@@ -12,17 +12,30 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
  */
 public final class ChatModelCatalog {
 
-    private static final Map<String, ModelRoute> ROUTES = Map.of(
-            "qwen3.7-flash", new ModelRoute("qwen", "qwen3.7-flash"),
-            "gpt-5.5", new ModelRoute("openai", "openai/gpt-5.5"),
-            "claude-opus-4.6", new ModelRoute("openai", "anthropic/claude-opus-4.6"),
-            "gemini-3.5-flash", new ModelRoute("openai", "google/gemini-3.5-flash"),
-            "qwen3.7-plus", new ModelRoute("qwen", "qwen3.7-plus"),
-            "qwen3.8-max", new ModelRoute("qwen", "qwen3.8-max"),
-            "deepseek-v4-flash", new ModelRoute("qwen", "deepseek-v4-flash"),
-            "deepseek-v4-pro", new ModelRoute("qwen", "deepseek-v4-pro"),
-            "kimi-k3", new ModelRoute("qwen", "kimi-k3")
+    private static final Map<String, ModelRoute> ROUTES = Map.ofEntries(
+            bailian("qwen3.8-flash"),
+            bailian("qwen4-max"),
+            bailian("qwen4-35b-a3b"),
+            bailian("deepseek-v4.1-flash"),
+            bailian("kimi-k3.1-pro"),
+            bailian("glm-5.4"),
+            bailian("glm-5.3-prime"),
+            bailian("kimi-k2.7-code"),
+            bailian("qwen3-coder-flash"),
+            bailian("qwen3.7-flash"),
+            bailian("qwen3.7-plus"),
+            bailian("qwen3.8-max"),
+            bailian("deepseek-v4-flash"),
+            bailian("deepseek-v4-pro"),
+            bailian("kimi-k3"),
+            Map.entry("gpt-5.5", new ModelRoute("openai", "openai/gpt-5.5")),
+            Map.entry("claude-opus-4.6", new ModelRoute("openai", "anthropic/claude-opus-4.6")),
+            Map.entry("gemini-3.5-flash", new ModelRoute("openai", "google/gemini-3.5-flash"))
     );
+
+    private static Map.Entry<String, ModelRoute> bailian(String id) {
+        return Map.entry(id, new ModelRoute("qwen", id));
+    }
 
     private ChatModelCatalog() {
     }

@@ -14,6 +14,15 @@ class ChatModelCatalogTest {
     void appliesEverySupportedPublicModelIdWithoutDroppingBaseConfig() {
         Map<String, String> base = Map.of("REVIEWER_ENABLED", "true");
 
+        assertRoute("qwen3.8-flash", "qwen", "qwen3.8-flash", base);
+        assertRoute("qwen4-max", "qwen", "qwen4-max", base);
+        assertRoute("qwen4-35b-a3b", "qwen", "qwen4-35b-a3b", base);
+        assertRoute("deepseek-v4.1-flash", "qwen", "deepseek-v4.1-flash", base);
+        assertRoute("kimi-k3.1-pro", "qwen", "kimi-k3.1-pro", base);
+        assertRoute("glm-5.4", "qwen", "glm-5.4", base);
+        assertRoute("glm-5.3-prime", "qwen", "glm-5.3-prime", base);
+        assertRoute("kimi-k2.7-code", "qwen", "kimi-k2.7-code", base);
+        assertRoute("qwen3-coder-flash", "qwen", "qwen3-coder-flash", base);
         assertRoute("qwen3.7-flash", "qwen", "qwen3.7-flash", base);
         assertRoute("gpt-5.5", "openai", "openai/gpt-5.5", base);
         assertRoute("claude-opus-4.6", "openai", "anthropic/claude-opus-4.6", base);
