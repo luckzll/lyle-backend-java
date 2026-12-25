@@ -4,6 +4,7 @@ import com.example.aiapp.billing.BillingService;
 import com.example.aiapp.infrastructure.client.AiServiceClient;
 import com.example.aiapp.service.AiConfigService;
 import com.example.aiapp.service.impl.ChatModelCatalog;
+import com.example.aiapp.usage.AiTurnReservation;
 import com.example.aiapp.usage.UsageService;
 import com.example.aiapp.utils.CurrentUserUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -91,11 +92,8 @@ public class LocalWorkspaceController {
         // Server-owned IDs prevent callers attributing usage to another user's conversation.
         String turnId = UUID.randomUUID().toString();
         StreamingResponseBody body = output -> {
-            UsageService.Reservation reservation = null;
-            String commercial = null;
-            try {
-                reservation = usage.reserve(userId, null, turnId);
-                commercial = billing.reserveCommercial(userId, turnId);
+            try (var turn = new AiTurnReservation(usage, billing, userId, null, turnId)) {
+                var reservation = turn.usageReservation();
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("user_id", userId.toString()); payload.put("turn_id", turnId);
                 payload.put("messages", request.messages()); payload.put("ai_config", modelConfig);
@@ -107,17 +105,25 @@ public class LocalWorkspaceController {
                         "maxOutputTokens", reservation.maxOutputTokens(), "maxCostMicros", reservation.maxCostMicros()));
                 try (var stream = ai.streamLocalWorkspace(payload).toStream()) {
                     var iterator = stream.iterator();
+                    // An SSE result header can span buffers. Keep a bounded suffix for matching only.
+                    String resultHeader = "\nevent: result\n";
+                    String tail = "\n";
                     while (iterator.hasNext()) {
-                        output.write(iterator.next().getBytes(StandardCharsets.UTF_8)); output.flush();
+                        String chunk = iterator.next();
+                        String window = tail + chunk;
+                        if (window.contains(resultHeader)) turn.markCompleted();
+                        tail = window.substring(Math.max(0, window.length() - resultHeader.length() + 1));
+                        output.write(chunk.getBytes(StandardCharsets.UTF_8)); output.flush();
                     }
                 }
             } catch (RuntimeException e) {
                 // Upstream errors may contain source text. Do not log the exception or return it.
-                output.write("event: error\ndata: {\"message\":\"本地项目请求失败，请检查模型连接与额度后重试。\"}\n\n".getBytes(StandardCharsets.UTF_8));
+                int status = e instanceof ResponseStatusException rejected ? rejected.getStatusCode().value() : 502;
+                String message = e instanceof ResponseStatusException ? ChatController.safeFailureMessage(e)
+                        : "本地项目请求失败，请检查模型连接与额度后重试。";
+                String error = json.writeValueAsString(Map.of("message", message, "status", status));
+                output.write(("event: error\ndata: " + error + "\n\n").getBytes(StandardCharsets.UTF_8));
                 output.flush();
-            } finally {
-                if (reservation != null) usage.releaseReservation(reservation.reservationId());
-                if (commercial != null) billing.releaseCommercialReservation(commercial);
             }
         };
         return ResponseEntity.ok().header("Cache-Control", "no-store").header("X-Accel-Buffering", "no").body(body);

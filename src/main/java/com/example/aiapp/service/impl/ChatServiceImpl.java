@@ -18,6 +18,7 @@ import com.example.aiapp.service.AiConfigService;
 import com.example.aiapp.service.ChatAttachmentService;
 import com.example.aiapp.service.ChatService;
 import com.example.aiapp.utils.StringUtils;
+import com.example.aiapp.usage.AiTurnReservation;
 import com.example.aiapp.usage.UsageService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -136,51 +137,33 @@ public class ChatServiceImpl implements ChatService {
                 : attachmentsForNewTurn(userId, conversationId, request.attachmentIds());
 
         String aiMessage = withRecentImageContextUnlessCurrentImage(conversationId, userMessage, attachments);
-        UsageService.Reservation reservation = usageService == null
-                ? null
-                : usageService.reserve(userId, conversationId, turnId);
-        String commercialReservation;
-        try {
-            commercialReservation = billingService == null
-                    ? null
-                    : billingService.reserveCommercial(userId, turnId);
-        } catch (RuntimeException exception) {
-            if (usageService != null && reservation != null) {
-                usageService.releaseReservation(reservation.reservationId());
-            }
-            throw exception;
-        }
-        ChatMessageEntity userEntity = saveMessage(conversationId, turnId, "user", historyContent(userMessage), Map.of());
-        if (chatAttachmentService != null) {
-            chatAttachmentService.bind(userId, conversationId, userEntity.getId(), request.attachmentIds());
-        }
-        AiChatRequestDTO aiRequest = new AiChatRequestDTO(
-                String.valueOf(userId),
-                conversationId,
-                turnId,
-                request.projectId(),
-                aiMessage,
-                request.knowledgeBaseIds() == null ? List.of() : request.knowledgeBaseIds(),
-                false,
-                ChatModelCatalog.apply(request.modelId(), aiConfigService.currentConfigMap()),
-                attachments,
-                reservation == null ? null : reservation.traceId(),
-                reservation == null ? null : reservation.reservationId(),
-                usageBudget(reservation),
-                String.valueOf(userEntity.getId()),
-                knowledgeScope,
-                request.toolSelection()
-        );
+        ChatMessageEntity userEntity;
         AiChatResponseDTO aiResponse;
-        try {
+        try (var turn = new AiTurnReservation(usageService, billingService, userId, conversationId, turnId)) {
+            var reservation = turn.usageReservation();
+            userEntity = saveMessage(conversationId, turnId, "user", historyContent(userMessage), Map.of());
+            if (chatAttachmentService != null) {
+                chatAttachmentService.bind(userId, conversationId, userEntity.getId(), request.attachmentIds());
+            }
+            AiChatRequestDTO aiRequest = new AiChatRequestDTO(
+                    String.valueOf(userId),
+                    conversationId,
+                    turnId,
+                    request.projectId(),
+                    aiMessage,
+                    request.knowledgeBaseIds() == null ? List.of() : request.knowledgeBaseIds(),
+                    false,
+                    ChatModelCatalog.apply(request.modelId(), aiConfigService.currentConfigMap()),
+                    attachments,
+                    reservation == null ? null : reservation.traceId(),
+                    reservation == null ? null : reservation.reservationId(),
+                    usageBudget(reservation),
+                    String.valueOf(userEntity.getId()),
+                    knowledgeScope,
+                    request.toolSelection()
+            );
             aiResponse = aiServiceClient.chat(aiRequest);
-        } finally {
-            if (usageService != null && reservation != null) {
-                usageService.releaseReservation(reservation.reservationId());
-            }
-            if (billingService != null) {
-                billingService.releaseCommercialReservation(commercialReservation);
-            }
+            turn.markCompleted();
         }
         Map<String, Object> assistantMetadata = new LinkedHashMap<>();
         assistantMetadata.put("turnId", turnId);
@@ -274,46 +257,43 @@ public class ChatServiceImpl implements ChatService {
                     : attachmentsForNewTurn(userId, conversationId, request.attachmentIds());
 
         String aiMessage = withRecentImageContextUnlessCurrentImage(conversationId, userMessage, attachments);
-        UsageService.Reservation reservation = usageService == null
-                ? null
-                : usageService.reserve(userId, conversationId, turnId);
-        String commercialReservation;
-        try {
-            commercialReservation = billingService == null
-                    ? null
-                    : billingService.reserveCommercial(userId, turnId);
-        } catch (RuntimeException exception) {
-            if (usageService != null && reservation != null) {
-                usageService.releaseReservation(reservation.reservationId());
+        try (var turn = new AiTurnReservation(usageService, billingService, userId, conversationId, turnId)) {
+            var reservation = turn.usageReservation();
+            ChatMessageEntity sourceUserEntity;
+            if (retrying) {
+                sourceUserEntity = retryUser;
+            } else {
+                sourceUserEntity = saveMessage(conversationId, turnId, "user", historyContent(userMessage), Map.of());
+                if (chatAttachmentService != null) {
+                    chatAttachmentService.bind(userId, conversationId, sourceUserEntity.getId(), request.attachmentIds());
+                }
             }
-            throw exception;
+            AiChatRequestDTO aiRequest = new AiChatRequestDTO(
+                    String.valueOf(userId),
+                    conversationId,
+                    turnId,
+                    request.projectId(),
+                    aiMessage,
+                    request.knowledgeBaseIds() == null ? List.of() : request.knowledgeBaseIds(),
+                    true,
+                    ChatModelCatalog.apply(request.modelId(), aiConfigService.currentConfigMap()),
+                    attachments,
+                    reservation == null ? null : reservation.traceId(),
+                    reservation == null ? null : reservation.reservationId(),
+                    usageBudget(reservation),
+                    String.valueOf(sourceUserEntity.getId()),
+                    knowledgeScope,
+                    request.toolSelection()
+            );
+            streamReserved(aiRequest, sourceUserEntity, retrying ? existing : null, turn, chunkConsumer);
         }
-        ChatMessageEntity sourceUserEntity;
-        if (retrying) {
-            sourceUserEntity = retryUser;
-        } else {
-            sourceUserEntity = saveMessage(conversationId, turnId, "user", historyContent(userMessage), Map.of());
-            if (chatAttachmentService != null) {
-                chatAttachmentService.bind(userId, conversationId, sourceUserEntity.getId(), request.attachmentIds());
-            }
-        }
-        AiChatRequestDTO aiRequest = new AiChatRequestDTO(
-                String.valueOf(userId),
-                conversationId,
-                turnId,
-                request.projectId(),
-                aiMessage,
-                request.knowledgeBaseIds() == null ? List.of() : request.knowledgeBaseIds(),
-                true,
-                ChatModelCatalog.apply(request.modelId(), aiConfigService.currentConfigMap()),
-                attachments,
-                reservation == null ? null : reservation.traceId(),
-                reservation == null ? null : reservation.reservationId(),
-                usageBudget(reservation),
-                String.valueOf(sourceUserEntity.getId()),
-                knowledgeScope,
-                request.toolSelection()
-        );
+    }
+
+    private void streamReserved(AiChatRequestDTO aiRequest, ChatMessageEntity sourceUserEntity,
+                                ChatMessageEntity existing, AiTurnReservation turn, Consumer<String> chunkConsumer) {
+        String conversationId = aiRequest.conversationId();
+        String turnId = aiRequest.turnId();
+        var attachments = aiRequest.attachments();
         StringBuilder assistantAnswer = new StringBuilder();
         StringBuilder sseBuffer = new StringBuilder();
         AtomicReference<String> upstreamPhase = new AtomicReference<>();
@@ -325,10 +305,10 @@ public class ChatServiceImpl implements ChatService {
         initialMetadata.put("processStartedAt", System.currentTimeMillis());
         initialMetadata.putAll(attachmentContextMetadata(attachments, sourceUserEntity.getId()));
         initialMetadata.putAll(chatDebugMetadataSanitizer.sanitize(Map.of(
-                "knowledgeBaseIds", request.knowledgeBaseIds() == null ? List.of() : request.knowledgeBaseIds()
+                "knowledgeBaseIds", aiRequest.knowledgeBaseIds()
         )));
         ChatMessageEntity assistantMessage;
-        if (retrying) {
+        if (existing != null) {
             assistantMessage = existing;
             assistantMessage.setContent("");
             assistantMessage.setMetadataJson(writeMetadata(initialMetadata));
@@ -351,18 +331,18 @@ public class ChatServiceImpl implements ChatService {
                 Thread.currentThread()
         );
         activeTurns.put(turnId, activeTurn);
-        chunkConsumer.accept(sse("turn.status", Map.of(
-                "turnId", turnId,
-                "phase", "THINKING",
-                "message", "正在理解你的需求…",
-                "processStartedAt", initialMetadata.get("processStartedAt")
-        )));
-        Map<String, Object> attachmentContext = attachmentContextMetadata(attachments, sourceUserEntity.getId());
-        if (!attachmentContext.isEmpty()) chunkConsumer.accept(sse("meta", attachmentContext));
-        AtomicBoolean responding = new AtomicBoolean();
-        AtomicBoolean textDirty = new AtomicBoolean();
-        java.util.concurrent.atomic.AtomicLong lastTextSave = new java.util.concurrent.atomic.AtomicLong();
         try {
+            chunkConsumer.accept(sse("turn.status", Map.of(
+                    "turnId", turnId,
+                    "phase", "THINKING",
+                    "message", "正在理解你的需求…",
+                    "processStartedAt", initialMetadata.get("processStartedAt")
+            )));
+            Map<String, Object> attachmentContext = attachmentContextMetadata(attachments, sourceUserEntity.getId());
+            if (!attachmentContext.isEmpty()) chunkConsumer.accept(sse("meta", attachmentContext));
+            AtomicBoolean responding = new AtomicBoolean();
+            AtomicBoolean textDirty = new AtomicBoolean();
+            java.util.concurrent.atomic.AtomicLong lastTextSave = new java.util.concurrent.atomic.AtomicLong();
             aiServiceClient.streamChat(aiRequest)
                     .doOnNext(chunk -> {
                         if (activeTurn.cancelled().get()) {
@@ -423,6 +403,7 @@ public class ChatServiceImpl implements ChatService {
                 throw new IllegalStateException("AI stream ended without a completion event");
             }
             String finalUpstreamPhase = upstreamPhase.get();
+            if (!"FAILED".equals(finalUpstreamPhase)) turn.markCompleted();
             List<Map<String, Object>> unfinishedToolCalls;
             synchronized (activeTurn) {
                 unfinishedToolCalls = interruptRunningToolCalls(activeTurn.metadata(), "执行已结束，未收到该工具的完成结果。");
@@ -479,12 +460,6 @@ public class ChatServiceImpl implements ChatService {
             throw exception;
         } finally {
             activeTurns.remove(turnId, activeTurn);
-            if (usageService != null && reservation != null) {
-                usageService.releaseReservation(reservation.reservationId());
-            }
-            if (billingService != null) {
-                billingService.releaseCommercialReservation(commercialReservation);
-            }
         }
     }
 

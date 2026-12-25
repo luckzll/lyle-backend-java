@@ -8,6 +8,7 @@ import com.example.aiapp.service.BillingAccountService;
 import com.example.aiapp.usage.UsageEventRequest;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -19,7 +20,9 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,6 +45,8 @@ public class BillingAccountServiceImpl implements BillingAccountService {
     private final ObjectMapper objectMapper;
     private final BillingProperties properties;
     private final BillingMetrics metrics;
+    private static final ZoneId USAGE_ZONE = ZoneId.of("Asia/Shanghai");
+    private Instant debitStart;
 
     public BillingAccountServiceImpl(
             CommercialAccountMapper commercialAccountMapper,
@@ -53,6 +58,20 @@ public class BillingAccountServiceImpl implements BillingAccountService {
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.metrics = metrics;
+    }
+
+    @Value("${app.billing.debit-start-utc:}")
+    void configureDebitStart(String utc) {
+        if (StringUtils.hasText(utc)) {
+            debitStart = Instant.parse(utc.trim());
+        } else if (properties.ledgerEnabled() && !properties.settlementShadowEnabled()) {
+            throw new IllegalStateException("Active settlement requires COMMERCIAL_DEBIT_START_UTC.");
+        }
+    }
+
+    private boolean activeSettlement() {
+        return properties.ledgerEnabled() && !properties.settlementShadowEnabled()
+                && debitStart != null && !Instant.now().isBefore(debitStart);
     }
 
     @Override
@@ -74,10 +93,23 @@ public class BillingAccountServiceImpl implements BillingAccountService {
                 commercialAccountMapper.sumConsumedCredits(accountId)
         ));
         response.put("nextExpiryAt", commercialAccountMapper.selectNextExpiryAt(accountId));
-        response.put("commercialQuotaEnforced", properties.quotaEnforcementEnabled());
-        response.put("settlementMode", properties.settlementShadowEnabled() ? "SHADOW" : "ACTIVE");
+        boolean active = activeSettlement();
+        response.put("commercialQuotaEnforced", active && properties.quotaEnforcementEnabled());
+        response.put("settlementMode", active ? "ACTIVE" : "SHADOW");
         response.put("checkoutEnabled", properties.checkoutEnabled());
         return response;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, Object> creditRates() {
+        require(properties.userViewEnabled() && properties.ledgerEnabled());
+        var pricing = activeUsagePricing();
+        if (pricing == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI 计价规则暂不可用。");
+        }
+        return Map.of("versionCode", pricing.get("version_code"),
+                "rules", jsonMap(pricing.get("rules_json")), "active", activeSettlement());
     }
 
     @Override
@@ -240,25 +272,30 @@ public class BillingAccountServiceImpl implements BillingAccountService {
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public String reserveCommercial(long userId, String turnId) {
-        if (!properties.ledgerEnabled()
-                || properties.settlementShadowEnabled()
-                || !properties.quotaEnforcementEnabled()) {
+        if (!activeSettlement() || !properties.quotaEnforcementEnabled()) {
             return null;
         }
         Map<String, Object> account = ensureAccount(userId);
+        if (!"ACTIVE".equals(account.get("status"))) {
+            throw conflict("额度账户当前不可用，请联系客服。");
+        }
+        if (activeUsagePricing() == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI 计价规则暂不可用，请稍后重试。");
+        }
         long accountId = number(account.get("id"));
         grantWelcomeCredits(accountId, userId);
-        commercialAccountMapper.lockAccountById(accountId);
         long available = availableCredits(accountId);
         long active = zeroIfNull(commercialAccountMapper.sumActiveReservationCredits(accountId));
-        long reserve = Math.max(1, properties.reservationCreditMicros());
-        if (available - active < reserve) {
+        if (available <= active) {
             metrics.commercialInsufficient();
             throw new ResponseStatusException(
                     HttpStatus.PAYMENT_REQUIRED,
-                    "当前 AI 额度不足，请升级套餐或购买额度后主动重试。"
+                    available > 0 ? "当前 AI 额度已预留给正在处理的请求，请稍后重试或购买额度。"
+                            : "当前 AI 额度不足，请升级套餐或购买额度后主动重试。"
             );
         }
+        // A fraction of a point can still pay for a small request.
+        long reserve = Math.min(available - active, Math.max(1, properties.reservationCreditMicros()));
         String reservationId = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now();
         commercialAccountMapper.insertReservation(
@@ -282,6 +319,15 @@ public class BillingAccountServiceImpl implements BillingAccountService {
     }
 
     @Override
+    public void completeCommercialReservation(String reservationId) {
+        if (!StringUtils.hasText(reservationId)) return;
+        // The AI service flushes its durable outbox on a 15-second interval. Keep an
+        // unreported turn's reservation for one flush plus jitter, never indefinitely.
+        LocalDateTime now = LocalDateTime.now();
+        commercialAccountMapper.completeReservation(reservationId, now, now.plusSeconds(20));
+    }
+
+    @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public void settleUsage(UsageEventRequest event) {
         settleUsageInternal(event);
@@ -297,16 +343,30 @@ public class BillingAccountServiceImpl implements BillingAccountService {
         if (pricing == null) {
             return;
         }
-        long charge = calculateCharge(event, jsonMap(pricing.get("rules_json")));
-        if (charge <= 0) {
+        long quoted = calculateCharge(event, jsonMap(pricing.get("rules_json")));
+        if (quoted <= 0) {
             return;
         }
         long userId = Long.parseLong(event.userId());
+        // The original, committed row is authoritative for both the live callback and retries.
+        // A delayed event or a request already in flight at cutover must never cost credits.
+        boolean shadow = !activeSettlement() || !commercialAccountMapper.isUsageAfterCutover(
+                event.eventId(), userId, LocalDateTime.ofInstant(debitStart, ZoneOffset.UTC),
+                LocalDateTime.ofInstant(debitStart, USAGE_ZONE));
         Map<String, Object> account = ensureAccount(userId);
         long accountId = number(account.get("id"));
         grantWelcomeCredits(accountId, userId);
-        String reservationId = activeReservationId(userId, event.turnId());
-        String initialStatus = properties.settlementShadowEnabled() ? "SHADOW" : "PENDING";
+        String reservationId = shadow ? null : activeReservationId(userId, event.turnId());
+        // ensureAccount holds the account lock. Keep concurrent turns' reservations intact
+        // and cap the final call at the remaining balance rather than giving it away in full.
+        List<Map<String, Object>> grants = shadow ? List.of()
+                : commercialAccountMapper.selectSpendableGrantsForUpdate(accountId);
+        long charge = quoted;
+        if (!shadow) {
+            long available = grants.stream().mapToLong(row -> number(row.get("remaining_micros"))).sum();
+            long held = zeroIfNull(commercialAccountMapper.sumOtherReservationCredits(accountId, reservationId));
+            charge = Math.min(quoted, Math.max(0, available - held));
+        }
         int inserted = commercialAccountMapper.insertBillableUsage(
                 nextId(),
                 event.eventId(),
@@ -315,11 +375,14 @@ public class BillingAccountServiceImpl implements BillingAccountService {
                 String.valueOf(pricing.get("version_code")),
                 charge,
                 normalize(event.usageSource()),
-                initialStatus,
+                shadow ? "SHADOW" : "PENDING",
                 reservationId,
                 json(Map.of(
                         "callType", normalize(event.callType()),
                         "taskType", normalize(event.taskType()),
+                        "model", event.model(),
+                        "quotedCreditMicros", quoted,
+                        "capped", charge < quoted,
                         "estimated", !"PROVIDER_REPORTED".equals(normalize(event.usageSource()))
                 )),
                 LocalDateTime.now()
@@ -328,16 +391,18 @@ public class BillingAccountServiceImpl implements BillingAccountService {
             metrics.duplicatePrevented();
             return;
         }
-        if (properties.settlementShadowEnabled()) {
+        if (shadow) {
             commercialAccountMapper.markUsageShadowSettled(event.eventId(), LocalDateTime.now());
-            metrics.commercialInsufficient();
             return;
         }
-        Long firstLedgerId = debitCredits(accountId, event.eventId(), charge, event);
-        if (firstLedgerId == null) {
+        if (charge < quoted) {
+            metrics.commercialInsufficient();
+        }
+        if (charge == 0) {
             commercialAccountMapper.markUsageInsufficient(event.eventId(), LocalDateTime.now());
             return;
         }
+        long firstLedgerId = debitCredits(accountId, grants, charge, event);
         commercialAccountMapper.markUsageSettled(
                 event.eventId(),
                 firstLedgerId,
@@ -554,28 +619,20 @@ public class BillingAccountServiceImpl implements BillingAccountService {
         }
     }
 
-    private Long debitCredits(
+    private long debitCredits(
             long accountId,
-            String usageEventId,
+            List<Map<String, Object>> grants,
             long charge,
             UsageEventRequest event
     ) {
-        List<Map<String, Object>> grants =
-                commercialAccountMapper.selectSpendableGrantsForUpdate(accountId);
-        long available = grants.stream().mapToLong(row -> number(row.get("remaining_micros"))).sum();
-        if (available < charge) {
-            return null;
-        }
         long remaining = charge;
         Long firstLedgerId = null;
         for (Map<String, Object> grant : grants) {
             if (remaining == 0) break;
             long debit = Math.min(remaining, number(grant.get("remaining_micros")));
-            commercialAccountMapper.decrementGrant(
-                    number(grant.get("id")),
-                    debit,
-                    LocalDateTime.now()
-            );
+            if (commercialAccountMapper.decrementGrant(number(grant.get("id")), debit, LocalDateTime.now()) != 1) {
+                throw conflict("可用额度已变化，结算将自动重试。");
+            }
             long ledgerId = nextId();
             if (firstLedgerId == null) firstLedgerId = ledgerId;
             long balance = availableCredits(accountId);
@@ -586,17 +643,21 @@ public class BillingAccountServiceImpl implements BillingAccountService {
                     number(grant.get("id")),
                     debit,
                     balance,
-                    usageEventId,
-                    safe("USAGE_DEBIT:" + usageEventId + ":" + grant.get("id"), 128),
+                    event.eventId(),
+                    safe("USAGE_DEBIT:" + event.eventId() + ":" + grant.get("id"), 128),
                     occurredAt,
                     grant.get("expires_at"),
                     json(Map.of(
                             "callType", normalize(event.callType()),
                             "taskType", normalize(event.taskType()),
+                            "model", event.model(),
                             "traceId", event.traceId()
                     ))
             );
             remaining -= debit;
+        }
+        if (remaining != 0 || firstLedgerId == null) {
+            throw new IllegalStateException("Incomplete commercial settlement.");
         }
         return firstLedgerId;
     }
@@ -640,13 +701,15 @@ public class BillingAccountServiceImpl implements BillingAccountService {
         if (!(rawRule instanceof Map<?, ?> rule)) {
             return 0;
         }
+        boolean byImage = "IMAGE_GENERATION".equals(normalize(event.callType()));
+        if (!byImage) {
+            ModelCreditRate rate = ModelCreditRate.resolve(rule, event);
+            if (rate != null) return rate.charge(event);
+        }
         long unit = positiveNumber(rule.get("unit"), 1);
         long creditMicros = positiveNumber(rule.get("creditMicros"), 0);
         long minimum = positiveNumber(rule.get("minimum"), 0);
-        long usage = "IMAGE_GENERATION".equals(normalize(event.callType()))
-                ? 1
-                : event.inputTokens() + event.outputTokens()
-                + event.cacheReadTokens() + event.cacheWriteTokens();
+        long usage = byImage ? 1 : Math.addExact(ModelCreditRate.promptTokens(event), event.outputTokens());
         if (usage <= 0 || creditMicros <= 0) {
             return 0;
         }
@@ -665,6 +728,13 @@ public class BillingAccountServiceImpl implements BillingAccountService {
                     || positiveNumber(rule.get("unit"), 0) <= 0
                     || positiveNumber(rule.get("creditMicros"), 0) <= 0) {
                 throw badRequest("计价规则必须包含正数 unit 与 creditMicros。");
+            }
+            if (rule.containsKey("models")) {
+                try {
+                    ModelCreditRate.validateModels(rule.get("models"));
+                } catch (IllegalArgumentException | ArithmeticException invalidRate) {
+                    throw badRequest("模型计价参数无效，请检查输入、输出、缓存及分档费率。");
+                }
             }
         }
     }
@@ -747,7 +817,7 @@ public class BillingAccountServiceImpl implements BillingAccountService {
                 number(row.get("latency_millis")),
                 stringValue(row.get("status")),
                 stringValue(row.get("error_category")),
-                occurredAt.atOffset(ZoneOffset.ofHours(8))
+                occurredAt.atZone(USAGE_ZONE).toOffsetDateTime()
         );
     }
 

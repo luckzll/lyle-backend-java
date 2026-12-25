@@ -10,6 +10,8 @@ import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -52,6 +54,9 @@ public class ChatController {
             "文本附件必须使用 UTF-8 编码", "文本附件包含二进制内容，请上传 UTF-8 文本文件",
             "请选择非空附件", "附件未就绪或不属于当前用户",
             "今日 AI 用量已达上限，额度将在明日 00:00 恢复。",
+            "当前 AI 额度已预留给正在处理的请求，请稍后重试或购买额度。",
+            "额度账户当前不可用，请联系客服。",
+            "AI 计价规则暂不可用，请稍后重试。",
             "当前 AI 额度不足，请升级套餐或购买额度后主动重试。"
     );
 
@@ -81,6 +86,12 @@ public class ChatController {
         return chatService.send(CurrentUserUtils.currentUserId(), request);
     }
 
+    @ExceptionHandler(ResponseStatusException.class)
+    ResponseEntity<Map<String, String>> quotaFailure(ResponseStatusException rejection) {
+        if (rejection.getStatusCode().value() != 402) throw rejection;
+        return ResponseEntity.status(rejection.getStatusCode()).body(Map.of("detail", safeFailureMessage(rejection)));
+    }
+
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     StreamingResponseBody stream(@Valid @RequestBody ChatRequestDTO request) {
         Long userId = CurrentUserUtils.currentUserId();
@@ -89,7 +100,7 @@ public class ChatController {
             try {
                 chatService.stream(userId, request, session::publish);
             } catch (RuntimeException exception) {
-                session.failIfNeeded(request.turnId(), safeFailureMessage(exception));
+                session.failIfNeeded(request.turnId(), exception);
                 log.warn(
                         "Detached chat generation failed. userId={} conversationId={} turnId={}",
                         userId,
@@ -104,7 +115,7 @@ public class ChatController {
         return session.responseBody();
     }
 
-    private static String safeFailureMessage(RuntimeException exception) {
+    static String safeFailureMessage(RuntimeException exception) {
         if (exception instanceof ResponseStatusException rejected) {
             if (rejected.getReason() != null && SAFE_REQUEST_ERRORS.contains(rejected.getReason())) {
                 return rejected.getReason();
@@ -153,14 +164,19 @@ public class ChatController {
             }
         }
 
-        void failIfNeeded(String turnId, String message) {
+        void failIfNeeded(String turnId, RuntimeException exception) {
             if (terminalPublished.get()) return;
             try {
+                String message = safeFailureMessage(exception);
                 Map<String, String> failure = Map.of("turnId", turnId == null ? "" : turnId, "phase", "FAILED", "message", message);
                 publish("event: turn.status\ndata: " + EVENT_JSON.writeValueAsString(failure) + "\n\n");
-                publish("event: error\ndata: " + EVENT_JSON.writeValueAsString(Map.of("message", message)) + "\n\n");
-            } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
-                throw new IllegalStateException("Failed to serialize chat failure status", exception);
+                // The detached worker may reject the request after HTTP 200 has been committed.
+                Map<String, Object> error = exception instanceof ResponseStatusException rejected
+                        ? Map.of("message", message, "status", rejected.getStatusCode().value())
+                        : Map.of("message", message);
+                publish("event: error\ndata: " + EVENT_JSON.writeValueAsString(error) + "\n\n");
+            } catch (com.fasterxml.jackson.core.JsonProcessingException serializationError) {
+                throw new IllegalStateException("Failed to serialize chat failure status", serializationError);
             }
         }
 

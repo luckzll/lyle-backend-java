@@ -44,6 +44,7 @@ class ChatControllerTest {
                 response.writeTo(output);
                 assertThat(output.toString(java.nio.charset.StandardCharsets.UTF_8))
                         .contains("event: turn.status", "\"phase\":\"FAILED\"", "turn-rejected", failure.getReason(), "event: error")
+                        .contains("\"status\":" + failure.getStatusCode().value())
                         .doesNotContain("event: done");
             } finally {
                 SecurityContextHolder.clearContext();

@@ -2,6 +2,8 @@ package com.example.aiapp.usage;
 
 import com.example.aiapp.billing.BillingService;
 import com.example.aiapp.config.UsageProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +35,7 @@ import java.util.regex.Pattern;
 @Service
 public class UsageService {
 
+    private static final Logger log = LoggerFactory.getLogger(UsageService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final long DEFAULT_DAILY_SOFT_TOKENS = 200_000L;
     private static final long DEFAULT_DAILY_HARD_TOKENS = 250_000L;
@@ -160,7 +163,7 @@ public class UsageService {
         Map<String, Object> totals = jdbcTemplate.queryForMap(
                 """
                 SELECT
-                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(GREATEST(input_tokens, cache_read_tokens + cache_write_tokens)), 0) AS input_tokens,
                     COALESCE(SUM(output_tokens), 0) AS output_tokens,
                     COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
                     COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
@@ -182,7 +185,8 @@ public class UsageService {
         long calls = number(totals.get("call_count"));
         long reported = number(totals.get("reported_calls"));
         long estimated = number(totals.get("estimated_calls"));
-        long totalTokens = input + output + cacheRead + cacheWrite;
+        // Provider prompt totals already include cache details. Apply the same per-event floor as billing.
+        long totalTokens = input + output;
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("period", window.period());
         result.put("periodStart", window.start());
@@ -205,7 +209,7 @@ public class UsageService {
         return jdbcTemplate.query(
                 """
                 SELECT task_type,
-                       SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS total_tokens,
+                       SUM(GREATEST(input_tokens, cache_read_tokens + cache_write_tokens) + output_tokens) AS total_tokens,
                        SUM(estimated_cost_micros) AS estimated_cost_micros,
                        COUNT(*) AS call_count
                 FROM ai_usage_event
@@ -238,7 +242,7 @@ public class UsageService {
         return jdbcTemplate.query(
                 """
                 SELECT %s AS bucket,
-                       SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS total_tokens,
+                       SUM(GREATEST(input_tokens, cache_read_tokens + cache_write_tokens) + output_tokens) AS total_tokens,
                        COUNT(*) AS call_count
                 FROM ai_usage_event
                 WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ?
@@ -266,7 +270,7 @@ public class UsageService {
                     MAX(e.conversation_id) AS conversation_id,
                     MAX(c.title) AS conversation_title,
                     MAX(e.task_type) AS task_type,
-                    SUM(e.input_tokens + e.output_tokens + e.cache_read_tokens + e.cache_write_tokens) AS total_tokens,
+                    SUM(GREATEST(e.input_tokens, e.cache_read_tokens + e.cache_write_tokens) + e.output_tokens) AS total_tokens,
                     SUM(e.estimated_cost_micros) AS estimated_cost_micros,
                     COUNT(*) AS call_count,
                     SUM(CASE WHEN e.usage_source = 'PROVIDER_REPORTED' THEN 1 ELSE 0 END) AS reported_calls,
@@ -364,6 +368,9 @@ public class UsageService {
 
     @Transactional
     public Reservation reserve(Long userId, String conversationId, String turnId) {
+        if ((conversationId != null && conversationId.length() > 128) || (turnId != null && turnId.length() > 128)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "会话或轮次编号过长。");
+        }
         ensurePolicy(userId);
         Map<String, Object> policy = jdbcTemplate.queryForMap(
                 "SELECT * FROM ai_usage_policy WHERE user_id = ? FOR UPDATE",
@@ -373,8 +380,8 @@ public class UsageService {
         Map<String, Object> active = jdbcTemplate.queryForMap(
                 """
                 SELECT
-                    COALESCE(SUM(reserved_tokens - settled_tokens), 0) AS tokens,
-                    COALESCE(SUM(reserved_cost_micros - settled_cost_micros), 0) AS cost
+                    COALESCE(SUM(GREATEST(reserved_tokens - settled_tokens, 0)), 0) AS tokens,
+                    COALESCE(SUM(GREATEST(reserved_cost_micros - settled_cost_micros, 0)), 0) AS cost
                 FROM ai_usage_reservation
                 WHERE user_id = ? AND status = 'ACTIVE' AND expires_at > CURRENT_TIMESTAMP(6)
                 """,
@@ -449,7 +456,7 @@ public class UsageService {
                     settled_calls = settled_calls + 1
                 WHERE reservation_id = ? AND user_id = ? AND status = 'ACTIVE'
                 """,
-                event.inputTokens() + event.outputTokens() + event.cacheReadTokens() + event.cacheWriteTokens(),
+                Math.max(event.inputTokens(), event.cacheReadTokens() + event.cacheWriteTokens()) + event.outputTokens(),
                 event.estimatedCostMicros(),
                 event.reservationId(),
                 Long.parseLong(event.userId())
@@ -466,10 +473,12 @@ public class UsageService {
             public void afterCommit() {
                 try {
                     billingService.settleUsage(event);
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException failure) {
                     // The immutable AI usage event has already committed. Commercial
                     // settlement is independently retryable by usageEventId and must
                     // never erase or reject the metering evidence.
+                    log.warn("Commercial settlement deferred for usage event {} ({})",
+                            event.eventId(), failure.getClass().getSimpleName());
                 }
             }
         });
@@ -564,7 +573,7 @@ public class UsageService {
 
     private static LocalDateTime occurredAt(OffsetDateTime value) {
         return value == null
-                ? LocalDateTime.now()
+                ? LocalDateTime.now(BUSINESS_ZONE)
                 : value.atZoneSameInstant(BUSINESS_ZONE).toLocalDateTime();
     }
 

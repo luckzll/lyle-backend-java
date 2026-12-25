@@ -98,6 +98,7 @@ app:
     catalog-enabled: ${BILLING_CATALOG_ENABLED:true}
     ledger-enabled: ${COMMERCIAL_LEDGER_ENABLED:true}
     settlement-shadow-enabled: ${COMMERCIAL_SETTLEMENT_SHADOW_ENABLED:true}
+    debit-start-utc: ${COMMERCIAL_DEBIT_START_UTC:}
     quota-enforcement-enabled: ${COMMERCIAL_QUOTA_ENFORCEMENT_ENABLED:false}
     checkout-enabled: ${PAYMENT_CHECKOUT_ENABLED:false}
     webhook-enabled: ${PAYMENT_WEBHOOK_ENABLED:true}
