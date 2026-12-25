@@ -157,7 +157,23 @@
     <select id="sumActiveReservationCredits" resultType="java.lang.Long">
         SELECT COALESCE(SUM(reserved_credit_micros - consumed_credit_micros), 0)
         FROM commercial_reservation
-        WHERE account_id = #{accountId} AND status = 'ACTIVE' AND expires_at &gt; CURRENT_TIMESTAMP(6)
+        WHERE account_id = #{accountId} AND status IN ('ACTIVE','AWAITING_USAGE') AND expires_at &gt; CURRENT_TIMESTAMP(6)
+    </select>
+    <select id="sumOtherReservationCredits" resultType="java.lang.Long">
+        SELECT COALESCE(SUM(reserved_credit_micros - consumed_credit_micros), 0)
+        FROM commercial_reservation
+        WHERE account_id = #{accountId} AND status IN ('ACTIVE','AWAITING_USAGE') AND expires_at &gt; CURRENT_TIMESTAMP(6)
+        <if test="ownReservationId != null">AND id &lt;&gt; #{ownReservationId}</if>
+    </select>
+    <!-- UsageService stores occurred_at in Beijing time; receipt and reservation use server time (UTC). -->
+    <select id="isUsageAfterCutover" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM ai_usage_event e
+            LEFT JOIN ai_usage_reservation r ON r.reservation_id = e.reservation_id AND r.user_id = e.user_id
+            WHERE e.event_id = #{eventId} AND e.user_id = #{userId} AND e.status = 'SUCCEEDED'
+              AND e.occurred_at &gt;= #{startShanghai} AND e.received_at &gt;= #{startUtc}
+              AND (e.reservation_id IS NULL OR r.created_at &gt;= #{startUtc})
+        )
     </select>
     <insert id="insertReservation">
         INSERT INTO commercial_reservation (
@@ -168,6 +184,12 @@
     </insert>
     <update id="releaseReservation">
         UPDATE commercial_reservation SET status = 'RELEASED', updated_at = #{updatedAt}
+        WHERE id = #{id} AND status = 'ACTIVE'
+    </update>
+    <update id="completeReservation">
+        UPDATE commercial_reservation
+        SET status = CASE WHEN consumed_credit_micros &gt; 0 THEN 'SETTLED' ELSE 'AWAITING_USAGE' END,
+            expires_at = LEAST(expires_at, #{graceUntil}), updated_at = #{updatedAt}
         WHERE id = #{id} AND status = 'ACTIVE'
     </update>
     <insert id="insertBillableUsage">
@@ -191,15 +213,20 @@
     </update>
     <update id="settleReservation">
         UPDATE commercial_reservation
-        SET consumed_credit_micros = LEAST(reserved_credit_micros,
+        SET status = CASE WHEN status = 'AWAITING_USAGE'
+                          OR consumed_credit_micros + #{chargeCreditMicros} &gt;= reserved_credit_micros
+                          THEN 'SETTLED' ELSE 'ACTIVE' END,
+            consumed_credit_micros = LEAST(reserved_credit_micros,
                 consumed_credit_micros + #{chargeCreditMicros}),
-            status = 'SETTLED', updated_at = #{updatedAt}
-        WHERE id = #{id}
+            updated_at = #{updatedAt}
+        WHERE id = #{id} AND status IN ('ACTIVE','AWAITING_USAGE')
     </update>
     <select id="selectPendingUsageEventIds" resultType="java.lang.String">
         SELECT e.event_id FROM ai_usage_event e
         LEFT JOIN billable_usage b ON b.usage_event_id = e.event_id
         WHERE b.usage_event_id IS NULL AND e.status = 'SUCCEEDED'
+          AND (e.call_type = 'IMAGE_GENERATION' OR e.input_tokens &gt; 0 OR e.output_tokens &gt; 0
+               OR e.cache_read_tokens &gt; 0 OR e.cache_write_tokens &gt; 0)
         ORDER BY e.received_at LIMIT #{limit}
     </select>
     <select id="selectUsageEvent" resultType="java.util.LinkedHashMap">
@@ -300,7 +327,7 @@
     </select>
     <select id="selectActiveReservationId" resultType="java.lang.String">
         SELECT id FROM commercial_reservation
-        WHERE user_id = #{userId} AND turn_id = #{turnId} AND status = 'ACTIVE'
+        WHERE user_id = #{userId} AND turn_id = #{turnId} AND status IN ('ACTIVE','AWAITING_USAGE')
           AND expires_at &gt; CURRENT_TIMESTAMP(6)
         ORDER BY created_at DESC LIMIT 1
     </select>

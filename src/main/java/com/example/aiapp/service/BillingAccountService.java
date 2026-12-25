@@ -13,6 +13,8 @@ public interface BillingAccountService {
 
     Map<String, Object> account(long userId);
 
+    Map<String, Object> creditRates();
+
     List<Map<String, Object>> ledger(long userId, String type, int limit);
 
     List<Map<String, Object>> grantNotices(long userId);
@@ -32,6 +34,8 @@ public interface BillingAccountService {
     String reserveCommercial(long userId, String turnId);
 
     void releaseCommercialReservation(String reservationId);
+
+    void completeCommercialReservation(String reservationId);
 
     void settleUsage(UsageEventRequest event);
 

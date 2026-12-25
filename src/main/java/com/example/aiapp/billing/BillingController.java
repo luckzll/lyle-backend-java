@@ -36,6 +36,11 @@ public class BillingController {
         return billingService.account(CurrentUserUtils.currentUserId());
     }
 
+    @GetMapping("/account/credit-rates")
+    Map<String, Object> creditRates() {
+        return billingService.creditRates();
+    }
+
     @GetMapping("/account/ledger")
     List<Map<String, Object>> ledger(
             @RequestParam(required = false) String type,

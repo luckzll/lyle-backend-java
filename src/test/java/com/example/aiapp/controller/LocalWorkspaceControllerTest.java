@@ -31,7 +31,7 @@ class LocalWorkspaceControllerTest {
         assertThat(sent.get("tool_allowlist")).isEqualTo(List.of());
     }
     @Test
-    void statelessRelayUsesAuthenticatedIdentityAndReleasesBothReservations() throws Exception {
+    void statelessRelayKeepsSuccessfulReservationForUsageAndReleasesFailures() throws Exception {
         AiServiceClient ai = mock(AiServiceClient.class);
         AiConfigService config = mock(AiConfigService.class);
         UsageService usage = mock(UsageService.class);
@@ -46,7 +46,7 @@ class LocalWorkspaceControllerTest {
             assertThat(sent.get("workspace_connected")).isEqualTo(true);
             assertThat(sent.get("tool_allowlist")).isEqualTo(List.of("workspace_list", "workspace_read", "workspace_search", "workspace_edit", "workspace_create"));
             assertThat(sent).doesNotContainKeys("conversation_id", "attachments");
-            return Flux.just("event: result\ndata: {}\n\n");
+            return Flux.just("event: res", "ult\ndata: {}\n\n");
         });
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new CurrentUser(42L, "test", "USER"), null));
         try {
@@ -55,10 +55,13 @@ class LocalWorkspaceControllerTest {
             var output = new ByteArrayOutputStream(); response.getBody().writeTo(output);
             assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
             assertThat(output.toString()).contains("event: result");
-            verify(usage).releaseReservation("r"); verify(billing).releaseCommercialReservation("b");
+            verify(usage).releaseReservation("r");
+            verify(billing).completeCommercialReservation("b");
+            verify(billing, never()).releaseCommercialReservation("b");
             doReturn(Flux.error(new RuntimeException("PRIVATE_CODE"))).when(ai).streamLocalWorkspace(anyMap());
             output.reset(); response.getBody().writeTo(output);
             assertThat(output.toString()).contains("event: error").doesNotContain("PRIVATE_CODE");
+            verify(billing).releaseCommercialReservation("b");
         } finally { SecurityContextHolder.clearContext(); }
     }
 

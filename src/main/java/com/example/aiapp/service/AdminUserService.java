@@ -31,7 +31,17 @@ public class AdminUserService {
         this.users=users;this.accounts=accounts;this.billing=billing;this.properties=properties;this.audit=audit;this.jdbc=jdbc;
     }
     public record UserView(String id,String username,String email,String role,String status,LocalDateTime createdAt,LocalDateTime lastLoginAt){}
-    public record CreditView(boolean initialized,String status,String availableCreditMicros,String totalGrantedCreditMicros,String totalConsumedCreditMicros,LocalDateTime nextExpiryAt,String reservedCreditMicros,String deductibleCreditMicros,String totalDeductedCreditMicros){}
+    public record CreditView(boolean initialized, String status, String availableCreditMicros,
+            String totalGrantedCreditMicros, String totalConsumedCreditMicros, LocalDateTime nextExpiryAt,
+            String reservedCreditMicros, String deductibleCreditMicros, String totalDeductedCreditMicros,
+            String totalTokens) {
+        public CreditView(boolean initialized, String status, String availableCreditMicros,
+                String totalGrantedCreditMicros, String totalConsumedCreditMicros, LocalDateTime nextExpiryAt,
+                String reservedCreditMicros, String deductibleCreditMicros, String totalDeductedCreditMicros) {
+            this(initialized, status, availableCreditMicros, totalGrantedCreditMicros, totalConsumedCreditMicros,
+                    nextExpiryAt, reservedCreditMicros, deductibleCreditMicros, totalDeductedCreditMicros, "0");
+        }
+    }
     public record CreditUserView(UserView user,CreditView credit){}
     public record LedgerView(String id,String entryType,String direction,String creditMicros,String balanceAfterMicros,String sourceId,LocalDateTime occurredAt,LocalDateTime expiresAt,String reason){}
     public record GrantRequest(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{16,64}") String requestId,
@@ -45,7 +55,8 @@ public class AdminUserService {
         var records=result.records();
         if(records.isEmpty())return new PageVO<>(List.of(),result.total(),page,size);
         var ids=records.stream().map(u->Long.valueOf(u.id())).toArray();
-        // One read-only query for the current page; no account initialization or welcome grants.
+        var tokens = tokenTotals(ids);
+        // Batch credit balances independently of usage events to avoid multiplying ledger rows.
         String sql="""
             SELECT a.user_id,a.status,
               (SELECT COALESCE(SUM(g.quantity_micros),0) FROM entitlement_grant g WHERE g.account_id=a.id) AS granted,
@@ -59,17 +70,36 @@ public class AdminUserService {
               (SELECT COALESCE(SUM(e.credit_micros),0) FROM commercial_ledger_entry e
                 WHERE e.account_id=a.id AND e.entry_type='ADMIN_DEDUCTION' AND e.direction='DEBIT') AS deducted,
               (SELECT COALESCE(SUM(r.reserved_credit_micros-r.consumed_credit_micros),0) FROM commercial_reservation r
-                WHERE r.account_id=a.id AND r.status='ACTIVE' AND r.expires_at>CURRENT_TIMESTAMP(6)) AS reserved
+                WHERE r.account_id=a.id AND r.status IN ('ACTIVE','AWAITING_USAGE') AND r.expires_at>CURRENT_TIMESTAMP(6)) AS reserved
             FROM commercial_account a WHERE a.user_id IN (
             """+String.join(",",Collections.nCopies(ids.length,"?"))+")";
         Map<Long,CreditView> views=new HashMap<>();
         for(var row:jdbc.queryForList(sql,ids)){
             long available=number(row.get("available")),reserved=number(row.get("reserved"));
-            views.put(number(row.get("user_id")),new CreditView(true,String.valueOf(row.get("status")),str(row.get("available")),
+            long userId = number(row.get("user_id"));
+            views.put(userId,new CreditView(true,String.valueOf(row.get("status")),str(row.get("available")),
                 str(row.get("granted")),str(row.get("consumed")),time(row.get("expiry")),str(row.get("reserved")),
-                String.valueOf(Math.max(0,available-reserved)),str(row.get("deducted"))));
+                String.valueOf(Math.max(0,available-reserved)),str(row.get("deducted")),tokens.getOrDefault(userId,"0")));
         }
-        return new PageVO<>(records.stream().map(u->new CreditUserView(u,views.getOrDefault(Long.valueOf(u.id()),emptyCredits()))).toList(),result.total(),page,size);
+        return new PageVO<>(records.stream().map(u -> {
+            long userId = Long.parseLong(u.id());
+            var credit = views.get(userId);
+            return new CreditUserView(u, credit != null ? credit : emptyCredits(tokens.getOrDefault(userId,"0")));
+        }).toList(), result.total(), page, size);
+    }
+    private Map<Long, String> tokenTotals(Object... userIds) {
+        // Successful calls can predate a credit account or incur no actual debit.
+        String sql = """
+                SELECT user_id, SUM(GREATEST(input_tokens, cache_read_tokens + cache_write_tokens) + output_tokens) AS total_tokens
+                FROM ai_usage_event
+                WHERE status = 'SUCCEEDED' AND user_id IN (%s)
+                GROUP BY user_id
+                """.formatted(String.join(",", Collections.nCopies(userIds.length, "?")));
+        Map<Long, String> totals = new HashMap<>();
+        for (var row : jdbc.queryForList(sql, userIds)) {
+            totals.put(number(row.get("user_id")), str(row.get("total_tokens")));
+        }
+        return totals;
     }
     public PageVO<UserView> list(long page,long size,String keyword,String status){
         var query=new QueryWrapper<UserEntity>().select("id","username","role","status","created_at","last_login_at");
@@ -89,13 +119,14 @@ public class AdminUserService {
     public UserView detail(long id){var user=requireUser(id);return view(user,emails(List.of(user)).get(id));}
     public CreditView credits(long userId){
         requireUser(userId);
+        String tokens = tokenTotals(userId).getOrDefault(userId, "0");
         var account=accounts.selectAccountByUserId(userId,false);
-        if(account==null)return emptyCredits();
+        if(account==null)return emptyCredits(tokens);
         long id=number(account.get("id"));
         long available=number(accounts.sumAvailableCredits(id)),reserved=number(accounts.sumActiveReservationCredits(id));
         return new CreditView(true,String.valueOf(account.get("status")),String.valueOf(available),
                 str(accounts.sumGrantedCredits(id)),str(accounts.sumConsumedCredits(id)),accounts.selectNextExpiryAt(id),
-                String.valueOf(reserved),String.valueOf(Math.max(0,available-reserved)),str(accounts.sumAdminDeductedCredits(id)));
+                String.valueOf(reserved),String.valueOf(Math.max(0,available-reserved)),str(accounts.sumAdminDeductedCredits(id)),tokens);
     }
     public List<LedgerView> ledger(long userId,String type,int limit){
         requireUser(userId);
@@ -144,7 +175,7 @@ public class AdminUserService {
             throw new ResponseStatusException(CONFLICT,"请求编号已用于其他操作，请勿修改重试内容。");
         return row;
     }
-    private static CreditView emptyCredits(){return new CreditView(false,"NOT_INITIALIZED","0","0","0",null,"0","0","0");}
+    private static CreditView emptyCredits(String tokens){return new CreditView(false,"NOT_INITIALIZED","0","0","0",null,"0","0","0",tokens);}
     private UserEntity requireUser(long id){var user=users.selectAccountById(id);if(user==null)throw new ResponseStatusException(NOT_FOUND,"用户不存在");return user;}
     private Map<Long,String> emails(List<UserEntity> page){
         if(page.isEmpty())return Map.of();

@@ -11,7 +11,6 @@ import com.example.aiapp.usage.UsageEventRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -64,6 +63,10 @@ public class BillingService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> account(long userId) {
         return accountService.account(userId);
+    }
+
+    public Map<String, Object> creditRates() {
+        return accountService.creditRates();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -201,7 +204,8 @@ public class BillingService {
         accountService.markFulfillmentFailed(orderNo, exception);
     }
 
-    @Transactional
+    // The account service owns these transactions. The reservation must read the
+    // latest balance after acquiring the account lock, even under MySQL's default isolation.
     public String reserveCommercial(long userId, String turnId) {
         return accountService.reserveCommercial(userId, turnId);
     }
@@ -210,7 +214,10 @@ public class BillingService {
         accountService.releaseCommercialReservation(reservationId);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void completeCommercialReservation(String reservationId) {
+        accountService.completeCommercialReservation(reservationId);
+    }
+
     public void settleUsage(UsageEventRequest event) {
         accountService.settleUsage(event);
     }
@@ -219,7 +226,6 @@ public class BillingService {
         return accountService.pendingUsageEventIds(limit);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void settleUsageEvent(String eventId) {
         accountService.settleUsageEvent(eventId);
     }

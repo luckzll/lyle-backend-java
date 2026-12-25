@@ -91,6 +91,14 @@ public interface CommercialAccountMapper extends BaseMapper<CommercialAccountEnt
     /** 汇总仍处于生效状态的预留额度。 */
     Long sumActiveReservationCredits(@Param("accountId") long accountId);
 
+    Long sumOtherReservationCredits(@Param("accountId") long accountId,
+                                    @Param("ownReservationId") String ownReservationId);
+
+    boolean isUsageAfterCutover(@Param("eventId") String eventId,
+                                @Param("userId") long userId,
+                                @Param("startUtc") LocalDateTime startUtc,
+                                @Param("startShanghai") LocalDateTime startShanghai);
+
     /** 创建商业额度预留。 */
     int insertReservation(@Param("id") String id, @Param("accountId") long accountId,
                           @Param("userId") long userId, @Param("turnId") String turnId,
@@ -99,6 +107,9 @@ public interface CommercialAccountMapper extends BaseMapper<CommercialAccountEnt
 
     /** 释放尚未结算的预留。 */
     int releaseReservation(@Param("id") String id, @Param("updatedAt") LocalDateTime updatedAt);
+
+    int completeReservation(@Param("id") String id, @Param("updatedAt") LocalDateTime updatedAt,
+                            @Param("graceUntil") LocalDateTime graceUntil);
 
     /** 幂等写入待计费使用记录。 */
     int insertBillableUsage(@Param("id") long id, @Param("usageEventId") String usageEventId,
