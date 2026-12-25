@@ -57,10 +57,41 @@
     </select>
     <select id="selectLedger" resultType="java.util.LinkedHashMap">
         SELECT e.id, e.entry_type, e.direction, e.credit_micros, e.balance_after_micros,
-               e.source_type, e.source_id, e.occurred_at, e.expires_at, e.metadata_json
-        FROM commercial_ledger_entry e WHERE e.account_id = #{accountId}
+               e.source_type, e.source_id, e.occurred_at, e.expires_at, e.metadata_json,
+               n.ledger_entry_id AS notice_id
+        FROM commercial_ledger_entry e
+        LEFT JOIN credit_grant_notice n ON n.ledger_entry_id = e.id AND n.account_id = e.account_id
+        WHERE e.account_id = #{accountId}
         <if test="entryType != null and entryType != ''">AND e.entry_type = #{entryType}</if>
         ORDER BY e.occurred_at DESC, e.id DESC LIMIT #{limit}
+    </select>
+
+    <insert id="insertGrantNotice">
+        INSERT INTO credit_grant_notice (ledger_entry_id, account_id)
+        VALUES (#{ledgerEntryId}, #{accountId})
+    </insert>
+    <select id="selectUnreadGrantNotices" resultType="java.util.LinkedHashMap">
+        SELECT e.id, e.credit_micros, e.balance_after_micros, e.occurred_at, e.expires_at, e.metadata_json
+        FROM commercial_account a
+        JOIN credit_grant_notice n ON n.account_id = a.id
+        JOIN commercial_ledger_entry e ON e.id = n.ledger_entry_id AND e.account_id = a.id
+        WHERE a.user_id = #{userId} AND n.read_at IS NULL
+          AND e.entry_type = 'MANUAL_ADJUSTMENT' AND e.direction = 'CREDIT' AND e.source_type = 'OPERATOR'
+          AND (e.expires_at IS NULL OR e.expires_at &gt; CURRENT_TIMESTAMP(6))
+        ORDER BY e.occurred_at DESC, e.id DESC LIMIT 20
+    </select>
+    <update id="markGrantNoticeRead">
+        UPDATE credit_grant_notice n
+        JOIN commercial_account a ON a.id = n.account_id
+        SET n.read_at = CURRENT_TIMESTAMP(6)
+        WHERE n.ledger_entry_id = #{ledgerEntryId} AND a.user_id = #{userId} AND n.read_at IS NULL
+    </update>
+    <select id="isGrantNoticeRead" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM credit_grant_notice n
+            JOIN commercial_account a ON a.id = n.account_id
+            WHERE n.ledger_entry_id = #{ledgerEntryId} AND a.user_id = #{userId} AND n.read_at IS NOT NULL
+        )
     </select>
 
     <!-- 履约任务与额度过期 -->

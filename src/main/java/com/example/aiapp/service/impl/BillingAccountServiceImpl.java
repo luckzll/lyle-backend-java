@@ -96,6 +96,33 @@ public class BillingAccountServiceImpl implements BillingAccountService {
 
     @Override
     @Transactional(readOnly = true)
+    public List<Map<String, Object>> grantNotices(long userId) {
+        require(properties.userViewEnabled() && properties.ledgerEnabled());
+        // Polling should not create accounts or issue welcome credits.
+        return commercialAccountMapper.selectUnreadGrantNotices(userId).stream().map(row -> {
+            Map<String, Object> notice = new LinkedHashMap<>();
+            notice.put("id", String.valueOf(row.get("id")));
+            notice.put("creditMicros", number(row.get("credit_micros")));
+            notice.put("balanceAfterMicros", number(row.get("balance_after_micros")));
+            notice.put("occurredAt", localDateTime(row.get("occurred_at")));
+            notice.put("expiresAt", localDateTime(row.get("expires_at")));
+            notice.put("reason", grantReason(row));
+            return notice;
+        }).toList();
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void readGrantNotice(long userId, long ledgerEntryId) {
+        require(properties.userViewEnabled() && properties.ledgerEnabled());
+        if (commercialAccountMapper.markGrantNoticeRead(userId, ledgerEntryId) == 0
+                && !commercialAccountMapper.isGrantNoticeRead(userId, ledgerEntryId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<String> pendingFulfillmentOrders(int limit) {
         if (!properties.fulfillmentWorkerEnabled()) {
             return List.of();
@@ -504,8 +531,9 @@ public class BillingAccountServiceImpl implements BillingAccountService {
             return;
         }
         long balance = availableCredits(accountId);
-        commercialAccountMapper.insertCreditLedger(
-                nextId(),
+        long ledgerEntryId = nextId();
+        int recorded = commercialAccountMapper.insertCreditLedger(
+                ledgerEntryId,
                 accountId,
                 grantId,
                 normalize(ledgerType),
@@ -518,6 +546,12 @@ public class BillingAccountServiceImpl implements BillingAccountService {
                 expiresAt,
                 json(metadata)
         );
+        // The grant's idempotency check above also protects retries of the notification.
+        if ("MANUAL_ADJUSTMENT".equals(ledgerType) && "OPERATOR".equals(sourceType)) {
+            if (recorded != 1 || commercialAccountMapper.insertGrantNotice(accountId, ledgerEntryId) != 1) {
+                throw conflict("未能记录额度发放流水或通知，请核对后重试。");
+            }
+        }
     }
 
     private Long debitCredits(
@@ -662,17 +696,30 @@ public class BillingAccountServiceImpl implements BillingAccountService {
     }
 
     private Map<String, Object> ledgerRow(Map<String, Object> row) {
+        boolean manual = "OPERATOR".equals(row.get("source_type"))
+                || "MANUAL_ADJUSTMENT".equals(row.get("entry_type"))
+                || "ADMIN_DEDUCTION".equals(row.get("entry_type"));
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("entryType", row.get("entry_type"));
         item.put("direction", row.get("direction"));
         item.put("creditMicros", number(row.get("credit_micros")));
         item.put("balanceAfterMicros", number(row.get("balance_after_micros")));
         item.put("sourceType", row.get("source_type"));
-        item.put("sourceId", row.get("source_id"));
+        item.put("sourceId", manual ? String.valueOf(row.get("id")) : row.get("source_id"));
         item.put("occurredAt", localDateTime(row.get("occurred_at")));
         item.put("expiresAt", localDateTime(row.get("expires_at")));
-        item.put("metadata", jsonMap(row.get("metadata_json")));
+        // Historical operator notes and deduction reasons are private. The admin view reads raw rows.
+        if (manual) {
+            item.put("metadata", row.get("notice_id") == null ? Map.of() : Map.of("reason", grantReason(row)));
+        } else {
+            item.put("metadata", jsonMap(row.get("metadata_json")));
+        }
         return item;
+    }
+
+    private String grantReason(Map<String, Object> row) {
+        Object reason = jsonMap(row.get("metadata_json")).get("reason");
+        return reason instanceof String text ? text.trim() : "";
     }
 
     private UsageEventRequest usageEvent(Map<String, Object> row) {

@@ -44,6 +44,17 @@ public class BillingController {
         return billingService.ledger(CurrentUserUtils.currentUserId(), type, limit);
     }
 
+    @GetMapping("/account/grant-notices")
+    List<Map<String, Object>> grantNotices() {
+        return billingService.grantNotices(CurrentUserUtils.currentUserId());
+    }
+
+    @PostMapping("/account/grant-notices/{id}/read")
+    Map<String, Boolean> readGrantNotice(@PathVariable long id) {
+        billingService.readGrantNotice(CurrentUserUtils.currentUserId(), id);
+        return Map.of("read", true);
+    }
+
     @GetMapping("/orders")
     List<Map<String, Object>> orders(@RequestParam(defaultValue = "50") int limit) {
         return billingService.orders(CurrentUserUtils.currentUserId(), limit);
