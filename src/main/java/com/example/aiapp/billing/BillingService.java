@@ -71,6 +71,14 @@ public class BillingService {
         return accountService.ledger(userId, type, limit);
     }
 
+    public List<Map<String, Object>> grantNotices(long userId) {
+        return accountService.grantNotices(userId);
+    }
+
+    public void readGrantNotice(long userId, long ledgerEntryId) {
+        accountService.readGrantNotice(userId, ledgerEntryId);
+    }
+
     @Transactional
     public Map<String, Object> createOrder(long userId, BillingRequests.CreateOrder request) {
         return paymentService.createOrder(userId, request);

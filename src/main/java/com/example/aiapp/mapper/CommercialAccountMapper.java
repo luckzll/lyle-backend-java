@@ -41,6 +41,14 @@ public interface CommercialAccountMapper extends BaseMapper<CommercialAccountEnt
     /** 查询账户流水。 */
     List<Map<String, Object>> selectLedger(@Param("accountId") long accountId,@Param("entryType") String entryType,@Param("limit") int limit);
 
+    int insertGrantNotice(@Param("accountId") long accountId, @Param("ledgerEntryId") long ledgerEntryId);
+
+    List<Map<String, Object>> selectUnreadGrantNotices(@Param("userId") long userId);
+
+    int markGrantNoticeRead(@Param("userId") long userId, @Param("ledgerEntryId") long ledgerEntryId);
+
+    boolean isGrantNoticeRead(@Param("userId") long userId, @Param("ledgerEntryId") long ledgerEntryId);
+
     /** 查询待履约订单号。 */
     List<String> selectPendingFulfillmentOrders(@Param("limit") int limit);
 

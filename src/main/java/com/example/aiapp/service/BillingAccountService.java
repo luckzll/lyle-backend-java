@@ -15,6 +15,10 @@ public interface BillingAccountService {
 
     List<Map<String, Object>> ledger(long userId, String type, int limit);
 
+    List<Map<String, Object>> grantNotices(long userId);
+
+    void readGrantNotice(long userId, long ledgerEntryId);
+
     List<String> pendingFulfillmentOrders(int limit);
 
     List<Long> expiredGrantIds(int limit);
