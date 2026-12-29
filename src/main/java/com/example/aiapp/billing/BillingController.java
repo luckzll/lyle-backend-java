@@ -3,6 +3,7 @@ package com.example.aiapp.billing;
 import com.example.aiapp.utils.CurrentUserUtils;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -80,7 +81,12 @@ public class BillingController {
             @PathVariable String orderNo,
             @RequestParam(required = false) String provider
     ) {
-        return billingService.checkout(CurrentUserUtils.currentUserId(), orderNo, provider);
+        Map<String, Object> result = billingService.checkout(CurrentUserUtils.currentUserId(), orderNo, provider);
+        // Report the conflict only after the service transaction has committed.
+        if ("CLOSED".equals(result.get("orderStatus"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "订单已关闭，请重新选择套餐。");
+        }
+        return result;
     }
 
     @GetMapping("/orders/{orderNo}/status")
