@@ -34,7 +34,7 @@ class AuthServiceAdministratorTest {
         assertThat(administrator.getLastLoginAt()).isNotNull();
         var ordered = inOrder(users, sessions);
         ordered.verify(users).selectByUsernameForUpdate("test-administrator");
-        ordered.verify(users).updateById(administrator);
+        ordered.verify(users).recordLogin(administrator, false);
         ordered.verify(sessions).create(eq(7L), eq(3), eq("test-administrator"), eq("ADMIN"), eq("ACTIVE"), any(), eq("browser"), eq("ip"));
         verify(jwt).generateToken(7L, "test-administrator", "ADMIN", 22L, 3);
         verify(users, never()).insert(any(UserEntity.class));
@@ -72,7 +72,7 @@ class AuthServiceAdministratorTest {
         assertThat(passwords.matches("test-legacy-password", administrator.getPasswordHash())).isTrue();
         assertThat(administrator.getRole()).isEqualTo("ADMIN");
         assertThat(administrator.getAuthVersion()).isEqualTo(3);
-        verify(users).updateById(administrator);
+        verify(users).recordLogin(administrator, true);
         verify(sessions, never()).revokeAll(anyLong(), anyString());
     }
 

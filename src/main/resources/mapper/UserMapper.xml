@@ -35,4 +35,16 @@
         LIMIT 1 FOR UPDATE
     </select>
 
+    <select id="selectAccountForUpdate" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM app_user WHERE id = #{userId} FOR UPDATE
+    </select>
+
+    <update id="recordLogin">
+        UPDATE app_user
+        SET last_login_at = #{user.lastLoginAt}, updated_at = #{user.updatedAt}
+        <if test="upgrade">, password_hash = #{user.passwordHash}</if>
+        WHERE id = #{user.id}
+    </update>
+
 </mapper>
