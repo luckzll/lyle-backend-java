@@ -286,7 +286,8 @@ public class WechatPayPaymentGateway implements PaymentGateway {
         String status = switch (refund.getStatus()) {
             case SUCCESS -> "SUCCEEDED";
             case PROCESSING -> "PENDING";
-            case CLOSED, ABNORMAL -> "FAILED";
+            case CLOSED -> "FAILED";
+            case ABNORMAL -> "UNKNOWN";
         };
         String providerRefundId = StringUtils.hasText(refund.getRefundId())
                 ? refund.getRefundId()

@@ -213,8 +213,12 @@ public class BillingPaymentServiceImpl implements BillingPaymentService {
         }
         LocalDateTime orderExpiresAt = localDateTime(order.get("expires_at"));
         if (orderExpiresAt == null || !orderExpiresAt.isAfter(LocalDateTime.now())) {
-            closeExpiredOrder(number(order.get("id")));
-            throw conflict("订单已关闭，请重新选择套餐。");
+            reconcileExpiredOrder(order);
+            Map<String, Object> updated = scopedOrder(userId, safe(orderNo, 64), true);
+            if (List.of("CREATED", "PENDING_PAYMENT").contains(normalize(String.valueOf(updated.get("status"))))) {
+                throw conflict("支付状态暂时无法确认，请稍后重试。");
+            }
+            return checkoutResponse(updated, currentPayment(number(updated.get("id"))), null);
         }
         Map<String, Object> existing = currentPayment(number(order.get("id")));
         if (existing != null
@@ -623,7 +627,10 @@ public class BillingPaymentServiceImpl implements BillingPaymentService {
     @Override
     @Transactional
     public void closeExpiredPendingOrder(String orderNo) {
-        Map<String, Object> order = requireOrder(orderNo, true);
+        reconcileExpiredOrder(requireOrder(orderNo, true));
+    }
+
+    private void reconcileExpiredOrder(Map<String, Object> order) {
         if (!List.of("CREATED", "PENDING_PAYMENT")
                 .contains(normalize(String.valueOf(order.get("status"))))) {
             return;
@@ -641,6 +648,10 @@ public class BillingPaymentServiceImpl implements BillingPaymentService {
                         String.valueOf(payment.get("currency")),
                         String.valueOf(payment.get("provider"))
                 );
+                return;
+            }
+            if ("CLOSED".equals(normalize(result.status()))) {
+                markPaymentAndOrderClosed(payment);
                 return;
             }
             if (!"PENDING".equals(normalize(result.status()))) {

@@ -124,6 +124,19 @@ class BillingPaymentServiceImplTest {
         verify(mapper, never()).markOrderHiddenForUser(anyLong(), anyLong(), any(LocalDateTime.class));
     }
 
+    @Test
+    void expiredCheckoutReturnsClosedSoTheTransactionCanCommit() {
+        BillingOrderMapper mapper = mock(BillingOrderMapper.class);
+        when(mapper.selectLatestPaymentByOrderId(1L)).thenReturn(null);
+        when(mapper.selectOrderForUser(7L, "L-1", true))
+                .thenReturn(Map.of("id", 1L, "status", "CREATED", "expires_at", LocalDateTime.now().minusMinutes(1)))
+                .thenReturn(Map.of("id", 1L, "status", "CLOSED", "order_no", "L-1"));
+
+        assertThat(service(mapper).checkout(7L, "L-1", "MOCK")).containsEntry("orderStatus", "CLOSED");
+        verify(mapper).markOrderClosed(eq(1L), any());
+        verify(mapper).closePaymentsByOrder(eq(1L), any());
+    }
+
     private static BillingPaymentServiceImpl service(BillingOrderMapper mapper) {
         BillingProperties properties = properties("MOCK");
         return new BillingPaymentServiceImpl(

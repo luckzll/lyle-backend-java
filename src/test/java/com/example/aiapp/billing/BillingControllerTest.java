@@ -16,6 +16,17 @@ import static org.mockito.Mockito.when;
 
 class BillingControllerTest {
 
+    @Test
+    void closedCheckoutIsReportedAsConflictAfterServiceReturns() {
+        BillingService service = mock(BillingService.class);
+        authenticate(42L);
+        when(service.checkout(42L, "L-42", "MOCK")).thenReturn(Map.of("orderStatus", "CLOSED"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                new BillingController(service).checkout("L-42", "MOCK"))
+                .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode().value()).isEqualTo(409));
+    }
+
     @AfterEach
     void clearSecurityContext() {
         SecurityContextHolder.clearContext();

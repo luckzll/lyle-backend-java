@@ -107,7 +107,17 @@
     <update id="markRefundFailed">
         UPDATE refund_order
         SET status = 'FAILED', updated_at = #{updatedAt}
-        WHERE id = #{id}
+        WHERE id = #{id} AND status = 'PROCESSING'
+    </update>
+
+    <update id="restoreOrderAfterRefundFailure">
+        UPDATE billing_order
+        SET status = 'FULFILLED', updated_at = #{updatedAt}
+        WHERE id = #{orderId} AND status = 'REFUNDING'
+          AND NOT EXISTS (
+              SELECT 1 FROM refund_order
+              WHERE order_id = #{orderId} AND status IN ('PROCESSING', 'REVIEW_REQUIRED', 'SUCCEEDED')
+          )
     </update>
 
     <select id="lockOrderAccount" resultType="java.lang.Long">

@@ -47,6 +47,8 @@ public interface RefundOrderMapper extends BaseMapper<RefundOrderEntity> {
     /** 将订单置为退款中。 */
     int markOrderRefunding(@Param("orderId") long orderId, @Param("updatedAt") LocalDateTime updatedAt);
 
+    int restoreOrderAfterRefundFailure(@Param("orderId") long orderId, @Param("updatedAt") LocalDateTime updatedAt);
+
     /** 将退款单置为渠道处理中。 */
     int markRefundProcessing(@Param("id") long id, @Param("updatedAt") LocalDateTime updatedAt);
 

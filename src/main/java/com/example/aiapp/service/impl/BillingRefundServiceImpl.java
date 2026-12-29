@@ -73,6 +73,8 @@ public class BillingRefundServiceImpl implements BillingRefundService {
         );
         if ("SUCCEEDED".equals(normalize(result.status()))) {
             completeRefund(refundNo, false, refund, result);
+        } else if ("FAILED".equals(normalize(result.status()))) {
+            failRefund(refund);
         } else {
             refundOrderMapper.touchRefund(number(refund.get("id")), LocalDateTime.now());
         }
@@ -164,15 +166,19 @@ public class BillingRefundServiceImpl implements BillingRefundService {
                         String.valueOf(refund.get("reason_code"))
                 )
         );
-        if ("PENDING".equals(normalize(result.status()))) {
-            refundOrderMapper.markRefundProcessing(number(refund.get("id")), LocalDateTime.now());
-            return;
+        switch (normalize(result.status())) {
+            case "SUCCEEDED" -> completeRefund(refundNo, approvedConsumed, refund, result);
+            case "FAILED" -> failRefund(refund);
+            default -> refundOrderMapper.markRefundProcessing(number(refund.get("id")), LocalDateTime.now());
         }
-        if (!"SUCCEEDED".equals(normalize(result.status()))) {
-            refundOrderMapper.markRefundFailed(number(refund.get("id")), LocalDateTime.now());
-            return;
+    }
+
+    private void failRefund(Map<String, Object> refund) {
+        LocalDateTime now = LocalDateTime.now();
+        if (refundOrderMapper.markRefundFailed(number(refund.get("id")), now) != 1
+                || refundOrderMapper.restoreOrderAfterRefundFailure(number(refund.get("order_id")), now) != 1) {
+            throw conflict("退款状态已变化，请刷新后重试。");
         }
-        completeRefund(refundNo, approvedConsumed, refund, result);
     }
 
     private void completeRefund(
