@@ -23,7 +23,9 @@ class AdminUserServiceTest {
     Map<String,Object> row(String status){return Map.of("actor_id",99L,"user_id",7L,"operation_type","GRANT","credit_micros",1000000L,"validity_days",30,"reason","业务测试","status",status);}
     @Test void viewingUninitializedCreditsOrLedgerNeverCreatesAccountOrWelcomeGrant(){
         user();assertThat(service.credits(7).initialized()).isFalse();assertThat(service.ledger(7,"",100)).isEmpty();
-        verifyNoInteractions(billing,jdbc,audit);verify(accounts,never()).insertAccountIgnore(anyLong(),anyLong(),any());
+        verify(jdbc).queryForList(contains("total_tokens"), eq(7L));
+        verifyNoMoreInteractions(jdbc);
+        verifyNoInteractions(billing,audit);verify(accounts,never()).insertAccountIgnore(anyLong(),anyLong(),any());
     }
     @Test void repeatedSameRequestDoesNotGrantOrAuditAgain(){
         user();when(properties.ledgerEnabled()).thenReturn(true);when(properties.userViewEnabled()).thenReturn(true);

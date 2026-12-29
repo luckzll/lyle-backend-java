@@ -32,13 +32,13 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthenticatedSession loginVerifiedUser(Long userId, String userAgent, String remoteAddress) {
-        UserEntity entity = userMapper.selectAccountById(userId);
+        UserEntity entity = userMapper.selectAccountForUpdate(userId);
         if (entity == null || !"ACTIVE".equalsIgnoreCase(entity.getStatus())) {
             throw new ResponseStatusException(UNAUTHORIZED, "账号不可用，请联系管理员。");
         }
         entity.setLastLoginAt(LocalDateTime.now());
         entity.setUpdatedAt(LocalDateTime.now());
-        userMapper.updateById(entity);
+        userMapper.recordLogin(entity, false);
         return createSession(entity, userAgent, remoteAddress);
     }
 
@@ -54,7 +54,7 @@ public class AuthServiceImpl implements AuthService {
                 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
             throw new ResponseStatusException(BAD_REQUEST, "密码需要 8～64 个字符；较长的中文密码请适当缩短。");
         }
-        UserEntity entity = userMapper.selectAccountById(userId);
+        UserEntity entity = userMapper.selectAccountForUpdate(userId);
         if (entity == null || !"ACTIVE".equalsIgnoreCase(entity.getStatus())) {
             throw new ResponseStatusException(UNAUTHORIZED, "账号不可用，请联系管理员。");
         }
@@ -123,9 +123,8 @@ public class AuthServiceImpl implements AuthService {
 
     private AuthenticatedSession authenticate(AuthRequestDTO request, String userAgent, String remoteAddress,
             boolean administratorOnly) {
-        // Serialize administrator login with password maintenance and role/session revocation.
-        UserEntity entity = administratorOnly ? userMapper.selectByUsernameForUpdate(request.username())
-                : userMapper.selectByUsername(request.username());
+        // Serialize all credential checks with password changes and account maintenance.
+        UserEntity entity = userMapper.selectByUsernameForUpdate(request.username());
         if (entity == null
                 || !"ACTIVE".equalsIgnoreCase(entity.getStatus())
                 || (administratorOnly && !"ADMIN".equals(entity.getRole()))
@@ -133,12 +132,13 @@ public class AuthServiceImpl implements AuthService {
             throw new ResponseStatusException(UNAUTHORIZED, "用户名或密码不正确，请重试。");
         }
         LocalDateTime now = LocalDateTime.now();
-        if (entity.getPasswordHash() != null && entity.getPasswordHash().startsWith("sha256:")) {
+        boolean upgrade = entity.getPasswordHash() != null && entity.getPasswordHash().startsWith("sha256:");
+        if (upgrade) {
             entity.setPasswordHash(passwordEncoder.encode(request.password()));
         }
         entity.setLastLoginAt(now);
         entity.setUpdatedAt(now);
-        userMapper.updateById(entity);
+        userMapper.recordLogin(entity, upgrade);
         return createSession(entity, userAgent, remoteAddress);
     }
 
@@ -154,7 +154,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponseVO changePassword(Long userId, Long sessionId, ChangePasswordRequestDTO request) {
-        UserEntity entity = userMapper.selectAccountById(userId);
+        UserEntity entity = userMapper.selectAccountForUpdate(userId);
         if (entity == null
                 || !"ACTIVE".equalsIgnoreCase(entity.getStatus())
                 || !matches(request.currentPassword(), entity.getPasswordHash())) {

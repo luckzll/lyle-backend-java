@@ -24,7 +24,7 @@ class AuthServicePasswordTest {
     @Test void verifiedPasswordResetReplacesHashRevokesOldSessionsAndIssuesNewVersion() {
         UserEntity user = user();
         String originalHash = user.getPasswordHash();
-        when(users.selectAccountById(7L)).thenReturn(user);
+        when(users.selectAccountForUpdate(7L)).thenReturn(user);
         grantSession(2);
 
         var result = auth.resetVerifiedPassword(7L, "new-password123", "browser", "ip");
@@ -53,7 +53,7 @@ class AuthServicePasswordTest {
     @Test void disabledAccountCannotSetPassword() {
         UserEntity user = user();
         user.setStatus("DISABLED");
-        when(users.selectAccountById(7L)).thenReturn(user);
+        when(users.selectAccountForUpdate(7L)).thenReturn(user);
         assertThatThrownBy(() -> auth.resetVerifiedPassword(7L, "new-password123", "browser", "ip"))
                 .isInstanceOf(ResponseStatusException.class);
         verify(users, never()).updateById(any(UserEntity.class));
@@ -62,13 +62,15 @@ class AuthServicePasswordTest {
 
     @Test void correctPasswordUsesExistingAccountAndWrongPasswordCreatesNoSession() {
         UserEntity user = user();
-        when(users.selectByUsername("original-user")).thenReturn(user);
+        when(users.selectByUsernameForUpdate("original-user")).thenReturn(user);
         assertThatThrownBy(() -> auth.login(new AuthRequestDTO("original-user", "wrong-password"), "browser", "ip"))
                 .isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(sessions);
         grantSession(1);
         auth.login(new AuthRequestDTO("original-user", "old-password"), "browser", "ip");
         verify(sessions).create(eq(7L), eq(1), eq("original-user"), eq("USER"), eq("ACTIVE"), any(), eq("browser"), eq("ip"));
+        verify(users).recordLogin(user, false);
+        verify(users, never()).updateById(any(UserEntity.class));
         verify(users, never()).insert(any(UserEntity.class));
     }
 

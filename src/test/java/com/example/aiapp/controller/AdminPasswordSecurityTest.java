@@ -80,7 +80,7 @@ class AdminPasswordSecurityTest {
         var ordered = inOrder(verification, users, sessions);
         ordered.verify(verification).verify(eq(PROOF), isNull(), any());
         ordered.verify(users).selectByUsernameForUpdate("administrator-ok");
-        ordered.verify(users).updateById(administrator);
+        ordered.verify(users).recordLogin(administrator, false);
         ordered.verify(sessions).create(eq(42L), eq(3), eq("administrator-ok"), eq("ADMIN"), eq("ACTIVE"), any(), any(), any());
 
         when(sessions.isAccessValid(22L, 42L, 3)).thenReturn(true);
