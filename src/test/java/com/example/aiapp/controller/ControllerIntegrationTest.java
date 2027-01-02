@@ -220,6 +220,12 @@ class ControllerIntegrationTest {
     AiServiceClient aiServiceClient;
 
     @MockBean
+    com.example.aiapp.service.DownloadAnalyticsService downloadAnalyticsService;
+
+    @MockBean
+    com.example.aiapp.service.AcquisitionSourceService acquisitionSourceService;
+
+    @MockBean
     AiConfigMapper aiConfigMapper;
 
     @MockBean
@@ -396,6 +402,62 @@ class ControllerIntegrationTest {
                                 {"eventType":"chat_folder_scan_total","page":"chat"}
                                 """))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void publicDownloadEventsUseVisitorIdInsteadOfAnonymousAuth() throws Exception {
+        when(downloadAnalyticsService.recordPublic(any())).thenReturn(Map.of(
+                "accepted", true,
+                "stored", true,
+                "eventType", "guest_sample_report_download_started"
+        ));
+
+        mockMvc.perform(post("/experience/public-events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"eventType":"guest_sample_report_download_started","visitorId":"550e8400-e29b-41d4-a716-446655440000","outcome":"downloaded","page":"chat","utmSource":"xiaohongshu"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accepted").value(true))
+                .andExpect(jsonPath("$.stored").value(true));
+
+        verify(downloadAnalyticsService).recordPublic(any());
+        verify(aiServiceClient, org.mockito.Mockito.never()).postJson(eq("/ai/experience/events/{userId}"), any(), eq("anonymous-auth"));
+    }
+
+    @Test
+    void authenticatedDownloadEventsStayOnJavaAnalyticsPath() throws Exception {
+        when(downloadAnalyticsService.recordAuthenticated(any(), any())).thenReturn(Map.of(
+                "accepted", true,
+                "firstSaveSucceeded", true,
+                "firstDownloadStarted", false
+        ));
+
+        mockMvc.perform(post("/experience/events")
+                        .header("Authorization", bearer(42L, "lyle", "USER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"eventType":"document_save_succeeded","outcome":"saved","page":"chat","visitorId":"550e8400-e29b-41d4-a716-446655440000"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstSaveSucceeded").value(true))
+                .andExpect(jsonPath("$.firstDownloadStarted").value(false));
+
+        verify(downloadAnalyticsService).recordAuthenticated(any(), any());
+        verify(aiServiceClient, org.mockito.Mockito.never()).postJson(eq("/ai/experience/events/{userId}"), any(), eq("42"));
+    }
+
+    @Test
+    void publicAttributionAcceptsVisitorSourceWithoutLogin() throws Exception {
+        mockMvc.perform(post("/experience/attribution")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"visitorId":"guest-visitor-01","utmSource":"xiaohongshu","utmMedium":"social","referrer":"https://www.xiaohongshu.com/explore"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accepted").value(true));
+
+        verify(acquisitionSourceService).recordVisitorFirstTouch(any());
     }
 
     @Test
@@ -1254,6 +1316,10 @@ class ControllerIntegrationTest {
     @Test
     void adminEndpointsRequireAdminRole() throws Exception {
         mockMvc.perform(get("/admin/overview")
+                        .header("Authorization", bearer(42L, "lyle", "USER")))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/admin/experience/analytics")
                         .header("Authorization", bearer(42L, "lyle", "USER")))
                 .andExpect(status().isForbidden());
 

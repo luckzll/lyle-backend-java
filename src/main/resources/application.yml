@@ -157,6 +157,9 @@ app:
     bucket: ${TOS_BUCKET:common-prod-object}
     save-path-head: ${TOS_SAVE_PATH_HEAD:zl-dev/}
     public-url-head: ${TOS_PUBLIC_URL_HEAD:https://common-prod-object.tos-cn-shanghai.volces.com/}
+  experience:
+    excluded-usernames: ${EXPERIENCE_EXCLUDED_USERNAMES:}
+    excluded-user-ids: ${EXPERIENCE_EXCLUDED_USER_IDS:}
   rate-limit:
     auth-per-minute: ${AUTH_RATE_LIMIT_PER_MINUTE:20}
     chat-per-minute: ${CHAT_RATE_LIMIT_PER_MINUTE:60}

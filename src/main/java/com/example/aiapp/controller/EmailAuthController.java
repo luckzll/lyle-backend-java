@@ -1,9 +1,11 @@
 package com.example.aiapp.controller;
 
 import com.example.aiapp.config.AuthProperties;
+import com.example.aiapp.domain.dto.AcquisitionSourceDTO;
 import com.example.aiapp.domain.vo.AuthResponseVO;
 import com.example.aiapp.security.EmailCodeService;
 import com.example.aiapp.security.HumanVerificationService;
+import com.example.aiapp.service.AcquisitionSourceService;
 import com.example.aiapp.service.EmailIdentityService;
 import com.example.aiapp.utils.CurrentUserUtils;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,12 +28,28 @@ public class EmailAuthController {
     private final EmailIdentityService identities;
     private final AuthProperties properties;
     private final HumanVerificationService verification;
-    public EmailAuthController(EmailCodeService codes, EmailIdentityService identities, AuthProperties properties, HumanVerificationService verification) {
+    private final AcquisitionSourceService acquisition;
+    public EmailAuthController(EmailCodeService codes, EmailIdentityService identities, AuthProperties properties, HumanVerificationService verification, AcquisitionSourceService acquisition) {
         this.codes = codes; this.identities = identities; this.properties = properties;
         this.verification = verification;
+        this.acquisition = acquisition;
     }
     public record EmailRequest(@NotBlank @Size(max=254) String email, @Size(max=2048) String captchaToken, @Size(max=256) String captchaRandstr) {}
-    public record VerifyRequest(@NotBlank @Size(max=254) String email, @NotBlank @Size(min=6,max=6) String code) {}
+    public record VerifyRequest(
+            @NotBlank @Size(max=254) String email,
+            @NotBlank @Size(min=6,max=6) String code,
+            @Size(max=64) String visitorId,
+            @Size(max=200) String utmSource,
+            @Size(max=200) String utmMedium,
+            @Size(max=200) String utmCampaign,
+            @Size(max=200) String utmContent,
+            @Size(max=200) String utmTerm,
+            @Size(max=512) String referrer
+    ) {
+        AcquisitionSourceDTO toAcquisitionSource() {
+            return new AcquisitionSourceDTO(visitorId, utmSource, utmMedium, utmCampaign, utmContent, utmTerm, referrer);
+        }
+    }
     @GetMapping("/options")
     public Map<String, Object> options() { return Map.of("enabled", codes.enabled(), "captcha", verification.options()); }
     @PostMapping("/code")
@@ -48,6 +66,14 @@ public class EmailAuthController {
         response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(properties.refreshCookieName(), session.refreshToken())
                 .httpOnly(true).secure(properties.secureCookie()).sameSite("Lax").path("/api/auth")
                 .maxAge(Duration.ofDays(properties.refreshTtlDays())).build().toString());
+        AcquisitionSourceDTO source = body.toAcquisitionSource();
+        if (source.hasAnyValue()) {
+            try {
+                acquisition.recordUserFirstTouch(session.response().user().id(), source);
+            } catch (RuntimeException ignored) {
+                // Attribution must not block email login or first-time account creation.
+            }
+        }
         return session.response();
     }
     @GetMapping("/binding")

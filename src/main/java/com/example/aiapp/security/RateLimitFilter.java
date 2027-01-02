@@ -145,7 +145,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
                     "auth:password:" + ip + ":" + digest(defaultString(request.getHeader("Authorization"), "anonymous")),
                     positive(properties.passwordPerMinute(), 6)
             ));
-        } else if (path.endsWith("/experience/public-events")) {
+        } else if (path.endsWith("/experience/public-events") || path.endsWith("/experience/attribution")) {
             keys.add(new LimitKey("public-event:" + ip, positive(properties.authPerMinute(), 20)));
         } else if (path.endsWith("/local-workspace/document/extract")) {
             keys.add(new LimitKey("workspace-document:" + ip, Math.min(20, positive(properties.chatPerMinute(), 60))));

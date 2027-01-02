@@ -1,6 +1,10 @@
 package com.example.aiapp.controller;
 
+import com.example.aiapp.domain.dto.AcquisitionSourceDTO;
+import com.example.aiapp.experience.DownloadEventTypes;
 import com.example.aiapp.infrastructure.client.AiServiceClient;
+import com.example.aiapp.service.AcquisitionSourceService;
+import com.example.aiapp.service.DownloadAnalyticsService;
 import com.example.aiapp.utils.CurrentUserUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.http.HttpStatus;
@@ -15,9 +19,17 @@ import java.util.Map;
 @RequestMapping("/experience")
 public class ExperienceController {
     private final AiServiceClient ai;
+    private final DownloadAnalyticsService downloads;
+    private final AcquisitionSourceService acquisition;
 
-    public ExperienceController(AiServiceClient ai) {
+    public ExperienceController(
+            AiServiceClient ai,
+            DownloadAnalyticsService downloads,
+            AcquisitionSourceService acquisition
+    ) {
         this.ai = ai;
+        this.downloads = downloads;
+        this.acquisition = acquisition;
     }
 
     @GetMapping("/templates")
@@ -27,6 +39,10 @@ public class ExperienceController {
 
     @PostMapping("/events")
     Map<String, Object> productEvent(@RequestBody Map<String, Object> request) {
+        Object eventType = request.get("eventType");
+        if (eventType instanceof String type && DownloadEventTypes.isDownloadEvent(type)) {
+            return downloads.recordAuthenticated(CurrentUserUtils.currentUser(), request);
+        }
         return ai.postJson("/ai/experience/events/{userId}", request, userId());
     }
 
@@ -34,6 +50,9 @@ public class ExperienceController {
     Map<String, Object> publicProductEvent(@RequestBody Map<String, Object> request) {
         Object eventType = request.get("eventType");
         Object page = request.get("page");
+        if (eventType instanceof String type && DownloadEventTypes.isDownloadEvent(type)) {
+            return downloads.recordPublic(request);
+        }
         if (!(eventType instanceof String type)
                 || !(type.equals("auth_view_total")
                 || type.equals("auth_submit_total")
@@ -42,6 +61,12 @@ public class ExperienceController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only anonymous authentication metrics are accepted");
         }
         return ai.postJson("/ai/experience/events/{userId}", request, "anonymous-auth");
+    }
+
+    @PostMapping("/attribution")
+    Map<String, Object> recordAttribution(@RequestBody AcquisitionSourceDTO request) {
+        acquisition.recordVisitorFirstTouch(request);
+        return Map.of("accepted", true);
     }
 
     @GetMapping("/onboarding")
