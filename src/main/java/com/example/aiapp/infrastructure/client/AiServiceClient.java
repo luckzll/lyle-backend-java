@@ -727,6 +727,67 @@ public class AiServiceClient {
                 .block();
     }
 
+    /**
+     * 查询访客免费生成次数。失败时不回传 Python 详情，避免把纪要或周报正文带进错误信息。
+     */
+    public Map<String, Object> getGuestWeeklyReportQuota(String visitorId) {
+        try {
+            return aiServiceWebClient.get()
+                    .uri("/ai/experience/guest-weekly-reports/{visitorId}/quota", visitorId)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::isError, this::guestWeeklyReportError)
+                    .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {
+                    })
+                    .block();
+        } catch (com.example.aiapp.experience.GuestWeeklyReportUpstreamException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("Guest weekly report quota unavailable");
+        }
+    }
+
+    /**
+     * 访客纪要生成周报。失败时不回传 Python 详情，避免把纪要或周报正文带进错误信息。
+     */
+    public Map<String, Object> generateGuestWeeklyReport(String visitorId, String notes) {
+        Map<String, Object> request = new java.util.LinkedHashMap<>();
+        request.put("notes", notes);
+        try {
+            return aiServiceWebClient.post()
+                    .uri("/ai/experience/guest-weekly-reports/{visitorId}", visitorId)
+                    .bodyValue(request)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::isError, this::guestWeeklyReportError)
+                    .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {
+                    })
+                    .block();
+        } catch (com.example.aiapp.experience.GuestWeeklyReportUpstreamException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("Guest weekly report generation failed");
+        }
+    }
+
+    private reactor.core.publisher.Mono<? extends Throwable> guestWeeklyReportError(
+            org.springframework.web.reactive.function.client.ClientResponse response
+    ) {
+        return response.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {
+                })
+                .defaultIfEmpty(Map.of())
+                .map(body -> new com.example.aiapp.experience.GuestWeeklyReportUpstreamException(
+                        response.statusCode().value(),
+                        guestWeeklyReportErrorCode(body)
+                ));
+    }
+
+    private static String guestWeeklyReportErrorCode(Map<String, Object> body) {
+        Object code = body.get("code");
+        if (code == null && body.get("detail") instanceof Map<?, ?> detail) {
+            code = detail.get("code");
+        }
+        return code == null ? "" : String.valueOf(code);
+    }
+
     public Map<String, Object> listConnectors() {
         return aiServiceWebClient.get()
                 .uri("/ai/connectors")
