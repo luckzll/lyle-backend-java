@@ -72,6 +72,25 @@ class AcquisitionSourceServiceTest {
     }
 
     @Test
+    void overlongSafeUtmIsTruncatedAndFirstTouchStillStored() {
+        when(ai.postJson(anyString(), any(), any())).thenReturn(Map.of("accepted", true));
+        String overlong = "周报" + "a".repeat(200);
+        service.recordVisitorFirstTouch(new AcquisitionSourceDTO(
+                "guest-visitor-01", "xiaohongshu", "social", "weekly-report", "note-a", overlong,
+                "https://www.xiaohongshu.com/explore"
+        ));
+
+        verify(jdbc).update(anyString(), eq("visitor"), eq("guest-visitor-01"), eq("guest-visitor-01"),
+                eq("xiaohongshu"), eq("social"), eq("weekly-report"), eq("note-a"), eq(overlong.substring(0, 128)),
+                eq("https://www.xiaohongshu.com/explore"), any());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/guest-acquisition/{visitorId}"), payload.capture(), eq("guest-visitor-01"));
+        assertThat(payload.getValue()).containsEntry("utmTerm", overlong.substring(0, 128));
+    }
+
+    @Test
     void emptyLoginSourceDoesNotCreateUserAttribution() {
         service.recordUserFirstTouch(42L, AcquisitionSourceDTO.empty());
         verify(jdbc, never()).update(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());

@@ -174,21 +174,14 @@ public class AcquisitionSourceService {
 
     private Map<String, Object> pythonAcquisitionPayload(AcquisitionSourceDTO source, String visitorId) {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("utmSource", clipForPython(source.utmSource()));
-        payload.put("utmMedium", clipForPython(source.utmMedium()));
-        payload.put("utmCampaign", clipForPython(source.utmCampaign()));
-        payload.put("utmContent", clipForPython(source.utmContent()));
-        payload.put("utmTerm", clipForPython(source.utmTerm()));
+        payload.put("utmSource", AnalyticsFieldSanitizer.utm(source.utmSource()));
+        payload.put("utmMedium", AnalyticsFieldSanitizer.utm(source.utmMedium()));
+        payload.put("utmCampaign", AnalyticsFieldSanitizer.utm(source.utmCampaign()));
+        payload.put("utmContent", AnalyticsFieldSanitizer.utm(source.utmContent()));
+        payload.put("utmTerm", AnalyticsFieldSanitizer.utm(source.utmTerm()));
         payload.put("referrer", source.referrer());
         payload.put("visitorId", visitorId);
         return payload;
-    }
-
-    private static String clipForPython(String value) {
-        if (value == null) {
-            return null;
-        }
-        return value.length() <= 128 ? value : value.substring(0, 128);
     }
 
     private static boolean hasCampaign(AcquisitionSourceDTO source) {

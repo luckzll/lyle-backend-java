@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
  */
 public final class AnalyticsFieldSanitizer {
 
+    static final int UTM_MAX_LENGTH = 128;
     private static final Pattern VISITOR_ID = Pattern.compile("^[A-Za-z0-9._-]{8,64}$");
     private static final Pattern SAFE_TOKEN = Pattern.compile("^[\\p{L}\\p{N}._~:/?#\\[\\]@!$&'()*+,;=% -]{1,512}$");
 
@@ -33,7 +34,17 @@ public final class AnalyticsFieldSanitizer {
     }
 
     public static String utm(String value) {
-        return bounded(value, 128);
+        String trimmed = trimToNull(value);
+        if (trimmed == null) {
+            return null;
+        }
+        if (trimmed.length() > UTM_MAX_LENGTH) {
+            trimmed = trimmed.substring(0, UTM_MAX_LENGTH);
+        }
+        if (!SAFE_TOKEN.matcher(trimmed).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "analytics field is invalid");
+        }
+        return trimmed;
     }
 
     public static String referrer(String value) {

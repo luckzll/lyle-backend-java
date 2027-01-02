@@ -39,11 +39,11 @@ public class EmailAuthController {
             @NotBlank @Size(max=254) String email,
             @NotBlank @Size(min=6,max=6) String code,
             @Size(max=64) String visitorId,
-            @Size(max=128) String utmSource,
-            @Size(max=128) String utmMedium,
-            @Size(max=128) String utmCampaign,
-            @Size(max=128) String utmContent,
-            @Size(max=128) String utmTerm,
+            @Size(max=200) String utmSource,
+            @Size(max=200) String utmMedium,
+            @Size(max=200) String utmCampaign,
+            @Size(max=200) String utmContent,
+            @Size(max=200) String utmTerm,
             @Size(max=512) String referrer
     ) {
         AcquisitionSourceDTO toAcquisitionSource() {

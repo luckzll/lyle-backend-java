@@ -13,11 +13,11 @@ public record RegisterRequestDTO(
         String password,
 
         @Size(max = 64) String visitorId,
-        @Size(max = 128) String utmSource,
-        @Size(max = 128) String utmMedium,
-        @Size(max = 128) String utmCampaign,
-        @Size(max = 128) String utmContent,
-        @Size(max = 128) String utmTerm,
+        @Size(max = 200) String utmSource,
+        @Size(max = 200) String utmMedium,
+        @Size(max = 200) String utmCampaign,
+        @Size(max = 200) String utmContent,
+        @Size(max = 200) String utmTerm,
         @Size(max = 512) String referrer
 ) {
     public AuthRequestDTO toAuthRequest() {

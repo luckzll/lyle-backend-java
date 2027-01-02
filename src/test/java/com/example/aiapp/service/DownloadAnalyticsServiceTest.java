@@ -236,6 +236,30 @@ class DownloadAnalyticsServiceTest {
     }
 
     @Test
+    void overlongSafeUtmIsTruncatedAndEventStillStored() {
+        String overlong = "周报活动" + "x".repeat(200);
+        Map<String, Object> result = service.recordAuthenticated(
+                new CurrentUser(42L, "writer", "USER"),
+                Map.of(
+                        "eventType", "document_download_started",
+                        "outcome", "downloaded",
+                        "utmTerm", overlong
+                )
+        );
+
+        assertThat(result).containsEntry("stored", true);
+        verify(jdbc).update(contains("INSERT INTO experience_download_event"),
+                eq(42L), eq(null), eq("document_download_started"), eq("downloaded"), eq(null),
+                eq(null), eq(null), eq(null), eq(null), eq(overlong.substring(0, 128)),
+                eq(null), eq(null), eq(0), any());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/events/{userId}"), payload.capture(), eq("42"));
+        assertThat(payload.getValue()).containsEntry("utmTerm", overlong.substring(0, 128));
+    }
+
+    @Test
     void authenticatedDownloadForwardsVisitorIdSoPythonCanLinkGuest() {
         service.recordAuthenticated(
                 new CurrentUser(42L, "writer", "USER"),

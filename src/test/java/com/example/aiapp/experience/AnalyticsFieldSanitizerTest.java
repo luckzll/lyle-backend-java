@@ -18,6 +18,25 @@ class AnalyticsFieldSanitizerTest {
     }
 
     @Test
+    void visitorIdRejectsColonAndKeepsLengthBounds() {
+        assertThatThrownBy(() -> AnalyticsFieldSanitizer.visitorId("guest:visitor-01", true))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> AnalyticsFieldSanitizer.visitorId("short", true))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(AnalyticsFieldSanitizer.visitorId("a".repeat(64), true)).hasSize(64);
+        assertThatThrownBy(() -> AnalyticsFieldSanitizer.visitorId("a".repeat(65), true))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void overlongSafeUtmIsTruncatedTo128AndChineseIsKept() {
+        String overlong = "周报" + "a".repeat(200);
+        String truncated = AnalyticsFieldSanitizer.utm(overlong);
+        assertThat(truncated).hasSize(128).startsWith("周报");
+        assertThat(AnalyticsFieldSanitizer.utm("小红书周报")).isEqualTo("小红书周报");
+    }
+
+    @Test
     void referrerDropsCredentialsAndKeepsHostPath() {
         assertThat(AnalyticsFieldSanitizer.referrer("https://user:secret@www.xiaohongshu.com/explore?utm_source=xiaohongshu"))
                 .isEqualTo("https://www.xiaohongshu.com/explore?utm_source=xiaohongshu");

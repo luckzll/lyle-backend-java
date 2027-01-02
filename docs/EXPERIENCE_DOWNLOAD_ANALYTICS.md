@@ -25,7 +25,7 @@ Java 也兼容旧值：`started` 记为发起下载，`succeeded` 记为确认�
 
 公共字段：`eventType`、`visitorId`、`outcome`、`page`、`occurredAt`、`utmSource`、`utmMedium`、`utmCampaign`、`utmContent`、`utmTerm`、`referrer`。
 
-访客标识接受 `crypto.randomUUID()` 生成的带连字符 UUID。
+访客标识接受 8 到 64 位、不含冒号的稳定标识，包括 `crypto.randomUUID()` 生成的带连字符 UUID。
 
 ## 已登录上报
 
@@ -61,7 +61,7 @@ Java 也兼容旧值：`started` 记为发起下载，`succeeded` 记为确认�
 
 注册和邮箱验证码登录写入用户首次来源后，转发到 Python `POST /ai/experience/acquisition/{userId}`，请求体带上 `visitorId`。Python 会把访客首次来源复制到用户，并写 `linked_anonymous_user_id`。
 
-Python acquisition 请求体接受：`utmSource`、`utmMedium`、`utmCampaign`、`utmContent`、`utmTerm`、`referrer`、`landingPath`、`visitorId`。UTM 最长 128，中文 `utm_term` 会保留。
+Python acquisition 请求体接受：`utmSource`、`utmMedium`、`utmCampaign`、`utmContent`、`utmTerm`、`referrer`、`landingPath`、`visitorId`。UTM 入库和转发最长 128，中文会保留。前端最长可到 200；超长但内容安全的 UTM 会截到 128 并保留该字段，不会因此拒绝整条事件。访客标识保持 8 到 64 位，不含冒号。
 
 ## occurredAt
 
