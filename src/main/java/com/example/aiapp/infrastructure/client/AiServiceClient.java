@@ -727,6 +727,29 @@ public class AiServiceClient {
                 .block();
     }
 
+    /**
+     * 访客纪要生成周报。失败时不回传 Python 详情，避免把纪要或周报正文带进错误信息。
+     */
+    public Map<String, Object> generateGuestWeeklyReport(String visitorId, String notes) {
+        Map<String, Object> request = new java.util.LinkedHashMap<>();
+        request.put("visitorId", visitorId);
+        request.put("notes", notes);
+        request.put("guestFree", true);
+        try {
+            return aiServiceWebClient.post()
+                    .uri("/ai/guest/weekly-reports/{visitorId}", visitorId)
+                    .bodyValue(request)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::isError, response -> response.releaseBody().then(
+                            reactor.core.publisher.Mono.just(new IllegalStateException("Guest weekly report generation failed"))))
+                    .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {
+                    })
+                    .block();
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("Guest weekly report generation failed");
+        }
+    }
+
     public Map<String, Object> listConnectors() {
         return aiServiceWebClient.get()
                 .uri("/ai/connectors")

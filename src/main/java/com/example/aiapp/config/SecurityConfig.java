@@ -65,6 +65,8 @@ public class SecurityConfig {
                                 "/runtime-config",
                                 "/experience/public-events",
                                 "/experience/attribution",
+                                "/experience/guest-weekly-reports",
+                                "/experience/guest-weekly-reports/quota",
                                 "/actuator/health",
                                 "/error"
                         ).permitAll()
