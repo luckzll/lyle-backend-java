@@ -23,6 +23,7 @@ class DownloadEventTypesTest {
         assertThat(DownloadEventTypes.pythonActionType("document_save_cancelled")).isEqualTo("cancel");
         assertThat(DownloadEventTypes.pythonActionType("document_save_failed")).isEqualTo("save");
         assertThat(DownloadEventTypes.pythonPage("guest_sample_report_download_started", "chat")).isEqualTo("guest");
+        assertThat(DownloadEventTypes.pythonStatus("guest_sample_report_download_started", "failed")).isEqualTo("failed");
         assertThat(DownloadEventTypes.pythonPage("document_download_started", "dashboard")).isEqualTo("chat");
     }
 }

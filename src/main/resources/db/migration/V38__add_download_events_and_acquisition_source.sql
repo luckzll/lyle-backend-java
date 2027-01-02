@@ -12,6 +12,7 @@ CREATE TABLE experience_download_event (
   utm_content VARCHAR(128) NULL,
   utm_term VARCHAR(128) NULL,
   referrer VARCHAR(512) NULL,
+  occurred_at DATETIME(6) NULL,
   excluded_from_stats TINYINT(1) NOT NULL DEFAULT 0,
   python_forwarded TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME(6) NOT NULL,

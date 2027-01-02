@@ -130,7 +130,5 @@ public final class DownloadEventTypes {
                 && (OUTCOME_DOWNLOADED.equals(outcome) || OUTCOME_STARTED.equals(outcome));
     }
 
-    public static boolean pythonAcceptsGuestSample(String eventType, String outcome) {
-        return !GUEST_SAMPLE_REPORT_DOWNLOAD_STARTED.equals(eventType) || !OUTCOME_FAILED.equals(outcome);
-    }
 }
+

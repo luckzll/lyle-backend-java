@@ -2,17 +2,22 @@ package com.example.aiapp.service;
 
 import com.example.aiapp.domain.dto.AcquisitionSourceDTO;
 import com.example.aiapp.experience.AnalyticsFieldSanitizer;
+import com.example.aiapp.infrastructure.client.AiServiceClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * 首次触达来源：访客与用户各记一条，后到的来源不覆盖最早记录。
+ * 写入 Java 后转发到 Python 已有的 acquisition 接口，并在登录后把访客关联到用户。
  */
 @Service
 public class AcquisitionSourceService {
@@ -20,10 +25,14 @@ public class AcquisitionSourceService {
     public static final String SUBJECT_USER = "user";
     public static final String SUBJECT_VISITOR = "visitor";
 
-    private final JdbcTemplate jdbc;
+    private static final Logger log = LoggerFactory.getLogger(AcquisitionSourceService.class);
 
-    public AcquisitionSourceService(JdbcTemplate jdbc) {
+    private final JdbcTemplate jdbc;
+    private final AiServiceClient ai;
+
+    public AcquisitionSourceService(JdbcTemplate jdbc, AiServiceClient ai) {
         this.jdbc = jdbc;
+        this.ai = ai;
     }
 
     @Transactional
@@ -36,6 +45,7 @@ public class AcquisitionSourceService {
             return;
         }
         insertIfAbsent(SUBJECT_VISITOR, visitorId, visitorId, source);
+        forwardGuestAcquisition(visitorId, source);
     }
 
     @Transactional
@@ -44,12 +54,14 @@ public class AcquisitionSourceService {
         String visitorId = AnalyticsFieldSanitizer.visitorId(safe.visitorId(), false);
         if (visitorId != null && hasCampaign(safe)) {
             insertIfAbsent(SUBJECT_VISITOR, visitorId, visitorId, safe);
+            forwardGuestAcquisition(visitorId, safe);
         }
         if (visitorId == null && !safe.hasAnyValue()) {
             return;
         }
         AcquisitionSourceDTO resolved = resolveUserSource(safe, visitorId);
         insertIfAbsent(SUBJECT_USER, String.valueOf(userId), visitorId, resolved);
+        forwardUserAcquisition(userId, visitorId, resolved);
     }
 
     public Map<String, Object> summarize(int days) {
@@ -138,6 +150,45 @@ public class AcquisitionSourceService {
                 AnalyticsFieldSanitizer.referrer(source.referrer()),
                 Timestamp.valueOf(LocalDateTime.now())
         );
+    }
+
+    private void forwardGuestAcquisition(String visitorId, AcquisitionSourceDTO source) {
+        try {
+            ai.postJson("/ai/experience/guest-acquisition/{visitorId}", pythonAcquisitionPayload(source, visitorId), visitorId);
+        } catch (RuntimeException exception) {
+            log.warn("Python guest acquisition store did not accept visitor first touch");
+        }
+    }
+
+    private void forwardUserAcquisition(long userId, String visitorId, AcquisitionSourceDTO source) {
+        try {
+            ai.postJson(
+                    "/ai/experience/acquisition/{userId}",
+                    pythonAcquisitionPayload(source, visitorId),
+                    String.valueOf(userId)
+            );
+        } catch (RuntimeException exception) {
+            log.warn("Python user acquisition store did not accept first touch");
+        }
+    }
+
+    private Map<String, Object> pythonAcquisitionPayload(AcquisitionSourceDTO source, String visitorId) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("utmSource", clipForPython(source.utmSource()));
+        payload.put("utmMedium", clipForPython(source.utmMedium()));
+        payload.put("utmCampaign", clipForPython(source.utmCampaign()));
+        payload.put("utmContent", clipForPython(source.utmContent()));
+        payload.put("utmTerm", clipForPython(source.utmTerm()));
+        payload.put("referrer", source.referrer());
+        payload.put("visitorId", visitorId);
+        return payload;
+    }
+
+    private static String clipForPython(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= 128 ? value : value.substring(0, 128);
     }
 
     private static boolean hasCampaign(AcquisitionSourceDTO source) {

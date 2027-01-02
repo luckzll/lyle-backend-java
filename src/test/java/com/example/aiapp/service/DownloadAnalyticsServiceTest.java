@@ -43,7 +43,7 @@ class DownloadAnalyticsServiceTest {
         when(ai.postJson(anyString(), any(), any())).thenReturn(Map.of("accepted", true));
         when(jdbc.queryForObject(contains("COUNT(*) FROM experience_download_event"), eq(Integer.class), any(), any()))
                 .thenReturn(1);
-        when(jdbc.queryForObject(contains("MIN(created_at)"), eq(Timestamp.class), any(), any()))
+        when(jdbc.queryForObject(contains("MIN(COALESCE(occurred_at, created_at))"), eq(Timestamp.class), any(), any()))
                 .thenReturn(Timestamp.valueOf("2027-01-02 10:00:00"));
     }
 
@@ -74,7 +74,7 @@ class DownloadAnalyticsServiceTest {
         verify(jdbc).update(contains("INSERT INTO experience_download_event"),
                 eq(42L), eq(VISITOR_UUID), eq("document_save_succeeded"), eq("saved"), eq("chat"),
                 eq("xiaohongshu"), eq("social"), eq("weekly-report"), eq(null), eq(null),
-                eq("https://www.xiaohongshu.com/explore"), eq(0), any());
+                eq("https://www.xiaohongshu.com/explore"), eq(null), eq(0), any());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
@@ -170,7 +170,7 @@ class DownloadAnalyticsServiceTest {
     }
 
     @Test
-    void guestSampleFailureIsStoredEvenThoughPythonCurrentlyRequiresDownloaded() {
+    void guestSampleFailureIsForwardedAsFailedRatherThanDownloaded() {
         Map<String, Object> result = service.recordPublic(Map.of(
                 "eventType", "guest_sample_report_download_started",
                 "outcome", "failed",
@@ -181,11 +181,75 @@ class DownloadAnalyticsServiceTest {
         assertThat(result)
                 .containsEntry("stored", true)
                 .containsEntry("outcome", "failed")
-                .containsEntry("pythonForwarded", false);
+                .containsEntry("pythonForwarded", true);
         verify(jdbc).update(contains("INSERT INTO experience_download_event"),
                 eq(null), eq(VISITOR_UUID), eq("guest_sample_report_download_started"), eq("failed"), eq("chat"),
-                eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), eq(0), any());
-        verify(ai, never()).postJson(anyString(), any(), any());
+                eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), eq(0), any());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/guest-events/{visitorId}"), payload.capture(), eq(VISITOR_UUID));
+        assertThat(payload.getValue())
+                .containsEntry("outcome", "failed")
+                .containsEntry("status", "failed")
+                .containsEntry("actionType", "sample_report")
+                .containsEntry("page", "guest");
+        assertThat(payload.getValue().get("status")).isNotEqualTo("downloaded");
+    }
+
+    @Test
+    void frontendOccurredAtIsStoredAndForwarded() {
+        Map<String, Object> result = service.recordPublic(Map.of(
+                "eventType", "guest_sample_report_download_started",
+                "outcome", "downloaded",
+                "page", "chat",
+                "visitorId", VISITOR_UUID,
+                "occurredAt", "2027-01-02T10:32:37.123Z"
+        ));
+
+        assertThat(result).containsEntry("occurredAt", "2027-01-02T10:32:37.123Z");
+        verify(jdbc).update(contains("INSERT INTO experience_download_event"),
+                eq(null), eq(VISITOR_UUID), eq("guest_sample_report_download_started"), eq("downloaded"), eq("chat"),
+                eq(null), eq(null), eq(null), eq(null), eq(null), eq(null),
+                eq(Timestamp.from(java.time.Instant.parse("2027-01-02T10:32:37.123Z"))), eq(0), any());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/guest-events/{visitorId}"), payload.capture(), eq(VISITOR_UUID));
+        assertThat(payload.getValue()).containsEntry("occurredAt", "2027-01-02T10:32:37.123Z");
+    }
+
+    @Test
+    void occurredAtOutsidePythonWindowFallsBackToIngestTime() {
+        Map<String, Object> result = service.recordPublic(Map.of(
+                "eventType", "guest_sample_report_download_started",
+                "outcome", "downloaded",
+                "visitorId", VISITOR_UUID,
+                "occurredAt", "2020-01-01T00:00:00Z"
+        ));
+
+        assertThat(result).doesNotContainKey("occurredAt");
+        verify(jdbc).update(contains("INSERT INTO experience_download_event"),
+                eq(null), eq(VISITOR_UUID), eq("guest_sample_report_download_started"), eq("downloaded"), eq(null),
+                eq(null), eq(null), eq(null), eq(null), eq(null), eq(null),
+                eq(null), eq(0), any());
+    }
+
+    @Test
+    void authenticatedDownloadForwardsVisitorIdSoPythonCanLinkGuest() {
+        service.recordAuthenticated(
+                new CurrentUser(42L, "writer", "USER"),
+                Map.of(
+                        "eventType", "document_download_started",
+                        "outcome", "downloaded",
+                        "visitorId", VISITOR_UUID
+                )
+        );
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/events/{userId}"), payload.capture(), eq("42"));
+        assertThat(payload.getValue()).containsEntry("visitorId", VISITOR_UUID);
     }
 
     @Test

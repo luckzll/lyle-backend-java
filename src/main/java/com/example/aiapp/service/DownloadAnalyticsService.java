@@ -15,7 +15,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -170,8 +175,8 @@ public class DownloadAnalyticsService {
                 INSERT INTO experience_download_event (
                   user_id, visitor_id, event_type, outcome, page,
                   utm_source, utm_medium, utm_campaign, utm_content, utm_term, referrer,
-                  excluded_from_stats, python_forwarded, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                  occurred_at, excluded_from_stats, python_forwarded, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 userId,
                 event.visitorId(),
@@ -184,6 +189,7 @@ public class DownloadAnalyticsService {
                 event.source().utmContent(),
                 event.source().utmTerm(),
                 event.source().referrer(),
+                event.occurredAt() == null ? null : Timestamp.from(event.occurredAt()),
                 excluded ? 1 : 0,
                 Timestamp.valueOf(LocalDateTime.now())
         );
@@ -230,7 +236,7 @@ public class DownloadAnalyticsService {
         if (userId != null) {
             timestamp = jdbc.queryForObject(
                     """
-                    SELECT MIN(created_at) FROM experience_download_event
+                    SELECT MIN(COALESCE(occurred_at, created_at)) FROM experience_download_event
                     WHERE user_id = ? AND event_type = ? AND excluded_from_stats = 0
                     """,
                     Timestamp.class,
@@ -240,7 +246,7 @@ public class DownloadAnalyticsService {
         } else {
             timestamp = jdbc.queryForObject(
                     """
-                    SELECT MIN(created_at) FROM experience_download_event
+                    SELECT MIN(COALESCE(occurred_at, created_at)) FROM experience_download_event
                     WHERE user_id IS NULL AND visitor_id = ? AND event_type = ? AND excluded_from_stats = 0
                     """,
                     Timestamp.class,
@@ -252,17 +258,10 @@ public class DownloadAnalyticsService {
     }
 
     private boolean forwardAuthenticated(String userId, NormalizedEvent event, boolean excluded) {
-        if (!DownloadEventTypes.pythonAcceptsGuestSample(event.eventType(), event.outcome())) {
-            return false;
-        }
         return postPython("/ai/experience/events/{userId}", pythonPayload(event, excluded), userId);
     }
 
     private boolean forwardGuest(NormalizedEvent event) {
-        if (!DownloadEventTypes.pythonAcceptsGuestSample(event.eventType(), event.outcome())) {
-            log.warn("Python guest sample contract currently requires status downloaded; stored failed guest sample locally");
-            return false;
-        }
         return postPython("/ai/experience/guest-events/{visitorId}", pythonPayload(event, false), event.visitorId());
     }
 
@@ -281,6 +280,9 @@ public class DownloadAnalyticsService {
         payload.put("utmTerm", clipForPython(event.source().utmTerm()));
         payload.put("referrer", event.source().referrer());
         payload.put("internalAccount", internalAccount);
+        if (event.occurredAt() != null) {
+            payload.put("occurredAt", event.occurredAt().toString());
+        }
         return payload;
     }
 
@@ -364,8 +366,34 @@ public class DownloadAnalyticsService {
                 outcome,
                 visitorId,
                 AnalyticsFieldSanitizer.page(stringValue(request.get("page"))),
-                source
+                source,
+                parseOccurredAt(stringValue(request.get("occurredAt")))
         );
+    }
+
+    private Instant parseOccurredAt(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        Instant parsed = null;
+        try {
+            parsed = Instant.parse(value);
+        } catch (DateTimeParseException ignored) {
+            try {
+                parsed = OffsetDateTime.parse(value).toInstant();
+            } catch (DateTimeParseException ignoredAgain) {
+                try {
+                    parsed = LocalDateTime.parse(value).toInstant(ZoneOffset.UTC);
+                } catch (DateTimeParseException ignoredLocal) {
+                    return null;
+                }
+            }
+        }
+        Instant now = Instant.now();
+        if (parsed.isAfter(now.plus(Duration.ofDays(1))) || parsed.isBefore(now.minus(Duration.ofDays(365)))) {
+            return null;
+        }
+        return parsed;
     }
 
     private Map<String, Object> response(
@@ -385,6 +413,9 @@ public class DownloadAnalyticsService {
         body.put("firstSaveSucceededAt", marks.firstSaveSucceededAt());
         body.put("excludedFromStats", excluded);
         body.put("pythonForwarded", pythonForwarded);
+        if (event.occurredAt() != null) {
+            body.put("occurredAt", event.occurredAt().toString());
+        }
         return body;
     }
 
@@ -412,7 +443,7 @@ public class DownloadAnalyticsService {
         if (value == null) {
             return null;
         }
-        return value.length() <= 64 ? value : value.substring(0, 64);
+        return value.length() <= 128 ? value : value.substring(0, 128);
     }
 
     private static String stringValue(Object value) {
@@ -424,7 +455,8 @@ public class DownloadAnalyticsService {
             String outcome,
             String visitorId,
             String page,
-            AcquisitionSourceDTO source
+            AcquisitionSourceDTO source,
+            Instant occurredAt
     ) {
     }
 
