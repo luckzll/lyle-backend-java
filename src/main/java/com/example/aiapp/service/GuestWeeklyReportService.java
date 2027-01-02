@@ -3,6 +3,7 @@ package com.example.aiapp.service;
 import com.example.aiapp.experience.AnalyticsFieldSanitizer;
 import com.example.aiapp.experience.GuestWeeklyReportException;
 import com.example.aiapp.experience.GuestWeeklyReportLimits;
+import com.example.aiapp.experience.GuestWeeklyReportUpstreamException;
 import com.example.aiapp.infrastructure.client.AiServiceClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +31,7 @@ public class GuestWeeklyReportService {
     static final String CODE_VISITOR_ID_REQUIRED = "VISITOR_ID_REQUIRED";
     static final String CODE_VISITOR_ID_INVALID = "VISITOR_ID_INVALID";
     static final String CODE_NOTES_REQUIRED = "NOTES_REQUIRED";
+    static final String CODE_NOTES_TOO_SHORT = "NOTES_TOO_SHORT";
     static final String CODE_NOTES_TOO_LONG = "NOTES_TOO_LONG";
     static final String CODE_FREE_USED = "GUEST_FREE_GENERATION_USED";
     static final String CODE_IN_PROGRESS = "GUEST_GENERATION_IN_PROGRESS";
@@ -46,10 +48,12 @@ public class GuestWeeklyReportService {
 
     public Map<String, Object> quota(String visitorId) {
         String normalized = requireVisitorId(visitorId);
-        boolean used = hasSucceeded(normalized);
+        boolean used = hasSucceeded(normalized) || pythonQuotaUsed(normalized);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("visitorId", normalized);
         body.put("freeGenerationAvailable", !used);
+        body.put("remainingFreeGenerations", used ? 0 : 1);
+        body.put("used", used);
         body.put("loginRequired", used);
         body.put("minNotesLength", GuestWeeklyReportLimits.MIN_NOTES_LENGTH);
         body.put("maxNotesLength", GuestWeeklyReportLimits.MAX_NOTES_LENGTH);
@@ -76,6 +80,8 @@ public class GuestWeeklyReportService {
                     notes.length()
             );
             return successBody(visitorId, report);
+        } catch (GuestWeeklyReportUpstreamException exception) {
+            throw mapUpstream(visitorId, notes.length(), exception);
         } catch (GuestWeeklyReportException exception) {
             releaseReservation(visitorId);
             record(visitorId, "failed", notes.length(), exception.code(), pythonForwarded);
@@ -223,7 +229,7 @@ public class GuestWeeklyReportService {
         }
         String progress = firstText(python, "progress", "thisWeekProgress", "本周进展");
         String blockers = firstText(python, "blockers", "blockingItems", "阻塞项");
-        String nextPlan = firstText(python, "nextPlan", "nextWeekPlan", "下周计划");
+        String nextPlan = firstText(python, "nextWeek", "nextPlan", "nextWeekPlan", "下周计划");
         Object sections = python.get("sections");
         if (sections instanceof Map<?, ?> sectionMap) {
             if (progress == null) {
@@ -233,7 +239,7 @@ public class GuestWeeklyReportService {
                 blockers = text(sectionMap.get("blockers"));
             }
             if (nextPlan == null) {
-                nextPlan = text(sectionMap.get("nextPlan"));
+                nextPlan = firstSectionText(sectionMap, "nextWeek", "nextPlan", "nextWeekPlan");
             }
         }
         String markdown = firstText(python, "markdown", "content", "report");
@@ -280,6 +286,7 @@ public class GuestWeeklyReportService {
         sections.put("progress", report.progress());
         sections.put("blockers", report.blockers());
         sections.put("nextPlan", report.nextPlan());
+        sections.put("nextWeek", report.nextPlan());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("accepted", true);
         body.put("succeeded", true);
@@ -291,8 +298,12 @@ public class GuestWeeklyReportService {
         body.put("progress", report.progress());
         body.put("blockers", report.blockers());
         body.put("nextPlan", report.nextPlan());
+        body.put("nextWeek", report.nextPlan());
         body.put("sections", sections);
         body.put("freeGenerationAvailable", false);
+        body.put("remainingFreeGenerations", 0);
+        body.put("used", true);
+        body.put("loginRequired", true);
         body.put("loginRequiredForNextGeneration", true);
         body.put("loginPromptAfterDownload", true);
         body.put("maxNotesLength", GuestWeeklyReportLimits.MAX_NOTES_LENGTH);
@@ -317,6 +328,15 @@ public class GuestWeeklyReportService {
             throw error(HttpStatus.BAD_REQUEST, CODE_NOTES_REQUIRED, "请贴入一段纪要后再生成。", false, false);
         }
         String trimmed = notes.trim();
+        if (trimmed.length() < GuestWeeklyReportLimits.MIN_NOTES_LENGTH) {
+            throw error(
+                    HttpStatus.BAD_REQUEST,
+                    CODE_NOTES_TOO_SHORT,
+                    "纪要至少 " + GuestWeeklyReportLimits.MIN_NOTES_LENGTH + " 字，请补充后再生成。",
+                    false,
+                    false
+            );
+        }
         if (trimmed.length() > GuestWeeklyReportLimits.MAX_NOTES_LENGTH) {
             throw error(
                     HttpStatus.BAD_REQUEST,
@@ -353,6 +373,80 @@ public class GuestWeeklyReportService {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
+    private boolean pythonQuotaUsed(String visitorId) {
+        try {
+            Map<String, Object> python = ai.getGuestWeeklyReportQuota(visitorId);
+            if (python == null) {
+                return false;
+            }
+            if (Boolean.TRUE.equals(python.get("loginRequired")) || Boolean.FALSE.equals(python.get("freeGenerationAvailable"))) {
+                return true;
+            }
+            Object remaining = python.get("remainingFreeGenerations");
+            return remaining instanceof Number number && number.intValue() <= 0;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private GuestWeeklyReportException mapUpstream(String visitorId, int inputLength, GuestWeeklyReportUpstreamException exception) {
+        String pythonCode = exception.pythonCode();
+        if (exception.status() == 409 && "login_required".equals(pythonCode)) {
+            markSucceeded(visitorId);
+            record(visitorId, "failed", inputLength, CODE_FREE_USED, true);
+            log.info(
+                    "guest weekly report generated outcome=failed guestFree=true visitorId={} inputLength={} errorCode={}",
+                    visitorId,
+                    inputLength,
+                    CODE_FREE_USED
+            );
+            return error(
+                    HttpStatus.CONFLICT,
+                    CODE_FREE_USED,
+                    "这次免费生成已经用完，请登录后继续生成。",
+                    true,
+                    true
+            );
+        }
+        releaseReservation(visitorId);
+        String mapped = exception.status() == 409 && "generation_in_progress".equals(pythonCode)
+                ? CODE_IN_PROGRESS
+                : CODE_FAILED;
+        record(visitorId, "failed", inputLength, mapped, true);
+        log.info(
+                "guest weekly report generated outcome=failed guestFree=true visitorId={} inputLength={} errorCode={}",
+                visitorId,
+                inputLength,
+                mapped
+        );
+        if (CODE_IN_PROGRESS.equals(mapped)) {
+            return error(
+                    HttpStatus.CONFLICT,
+                    CODE_IN_PROGRESS,
+                    "正在生成周报，请稍后再试。这次未完成不会占用免费次数。",
+                    false,
+                    false
+            );
+        }
+        return error(
+                HttpStatus.BAD_GATEWAY,
+                CODE_FAILED,
+                "周报生成失败，请稍后重试。这次失败不会占用免费次数。",
+                false,
+                false
+        );
+    }
+
+    private static String firstSectionText(Map<?, ?> sections, String... keys) {
+        for (String key : keys) {
+            String value = text(sections.get(key));
+            if (value != null) {
+                return value;
+            }
+        }
+        return null;
+    }
+
     private static String firstText(Map<String, Object> source, String... keys) {
         for (String key : keys) {
             String value = text(source.get(key));
@@ -366,6 +460,14 @@ public class GuestWeeklyReportService {
     private static String text(Object value) {
         if (value == null) {
             return null;
+        }
+        if (value instanceof java.util.Collection<?> collection) {
+            String joined = collection.stream()
+                    .map(GuestWeeklyReportService::text)
+                    .filter(item -> item != null && !item.isBlank())
+                    .map(item -> item.startsWith("-") ? item : "- " + item)
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            return joined.isBlank() ? null : joined;
         }
         String trimmed = String.valueOf(value).trim();
         return trimmed.isEmpty() ? null : trimmed;

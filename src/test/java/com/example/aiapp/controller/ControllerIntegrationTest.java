@@ -498,7 +498,7 @@ class ControllerIntegrationTest {
                 new com.example.aiapp.experience.GuestWeeklyReportException(
                         HttpStatus.BAD_REQUEST,
                         "NOTES_TOO_LONG",
-                        "纪要超过 8000 字，请缩短后再生成。",
+                        "纪要超过 4000 字，请缩短后再生成。",
                         false,
                         false
                 )
@@ -511,6 +511,47 @@ class ControllerIntegrationTest {
                                 """))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("NOTES_TOO_LONG"))
+                .andExpect(jsonPath("$.quotaConsumed").value(false));
+    }
+
+    @Test
+    void guestWeeklyReportQuotaReturnsRemainingUsedAndLoginFlags() throws Exception {
+        when(guestWeeklyReportService.quota("guest-visitor-01")).thenReturn(Map.of(
+                "visitorId", "guest-visitor-01",
+                "freeGenerationAvailable", true,
+                "remainingFreeGenerations", 1,
+                "used", false,
+                "loginRequired", false
+        ));
+
+        mockMvc.perform(get("/experience/guest-weekly-reports/quota").param("visitorId", "guest-visitor-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.freeGenerationAvailable").value(true))
+                .andExpect(jsonPath("$.remainingFreeGenerations").value(1))
+                .andExpect(jsonPath("$.used").value(false))
+                .andExpect(jsonPath("$.loginRequired").value(false));
+    }
+
+    @Test
+    void guestWeeklyReportInProgressIsDistinctFromQuotaUsed() throws Exception {
+        when(guestWeeklyReportService.generate(any())).thenThrow(
+                new com.example.aiapp.experience.GuestWeeklyReportException(
+                        HttpStatus.CONFLICT,
+                        "GUEST_GENERATION_IN_PROGRESS",
+                        "正在生成周报，请稍后再试。这次未完成不会占用免费次数。",
+                        false,
+                        false
+                )
+        );
+
+        mockMvc.perform(post("/experience/guest-weekly-reports")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"visitorId":"guest-visitor-01","notes":"本周完成评审，存在解析超时，下周补验收。"}
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("GUEST_GENERATION_IN_PROGRESS"))
+                .andExpect(jsonPath("$.loginRequired").value(false))
                 .andExpect(jsonPath("$.quotaConsumed").value(false));
     }
 

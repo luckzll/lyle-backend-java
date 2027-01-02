@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.example.aiapp.experience.GuestWeeklyReportException;
 import com.example.aiapp.experience.GuestWeeklyReportLimits;
+import com.example.aiapp.experience.GuestWeeklyReportUpstreamException;
 import com.example.aiapp.infrastructure.client.AiServiceClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -131,7 +132,7 @@ class GuestWeeklyReportServiceTest {
                     GuestWeeklyReportException exception = (GuestWeeklyReportException) error;
                     assertThat(exception.code()).isEqualTo("NOTES_TOO_LONG");
                     assertThat(exception.quotaConsumed()).isFalse();
-                    assertThat(exception.getMessage()).contains("8000");
+                    assertThat(exception.getMessage()).contains("4000");
                 });
         verify(ai, never()).generateGuestWeeklyReport(anyString(), anyString());
         verify(jdbc, never()).update(contains("INSERT INTO guest_weekly_report_quota"), any(), any(), any());
@@ -194,8 +195,94 @@ class GuestWeeklyReportServiceTest {
 
         assertThat(quota)
                 .containsEntry("freeGenerationAvailable", false)
+                .containsEntry("remainingFreeGenerations", 0)
+                .containsEntry("used", true)
                 .containsEntry("loginRequired", true)
-                .containsEntry("maxNotesLength", 8000);
+                .containsEntry("minNotesLength", 20)
+                .containsEntry("maxNotesLength", 4000);
+    }
+
+    @Test
+    void notesShorterThanTwentyCharsAreRejectedWithoutConsumingQuota() {
+        assertThatThrownBy(() -> service.generate(Map.of("visitorId", VISITOR_ID, "notes", "纪".repeat(19))))
+                .isInstanceOf(GuestWeeklyReportException.class)
+                .satisfies(error -> {
+                    GuestWeeklyReportException exception = (GuestWeeklyReportException) error;
+                    assertThat(exception.code()).isEqualTo("NOTES_TOO_SHORT");
+                    assertThat(exception.quotaConsumed()).isFalse();
+                });
+        verify(ai, never()).generateGuestWeeklyReport(anyString(), anyString());
+        verify(jdbc, never()).update(contains("INSERT INTO guest_weekly_report_quota"), any(), any(), any());
+    }
+
+    @Test
+    void notesOfTwentyAndFourThousandCharsAreAccepted() {
+        String minNotes = "纪".repeat(20);
+        String maxNotes = "纪".repeat(4000);
+        when(ai.generateGuestWeeklyReport(VISITOR_ID, minNotes)).thenReturn(pythonReport());
+        when(ai.generateGuestWeeklyReport(VISITOR_ID, maxNotes)).thenReturn(pythonReport());
+
+        assertThat(service.generate(Map.of("visitorId", VISITOR_ID, "notes", minNotes)))
+                .containsEntry("succeeded", true);
+        assertThat(service.generate(Map.of("visitorId", VISITOR_ID, "notes", "  " + maxNotes + "  ")))
+                .containsEntry("succeeded", true);
+    }
+
+    @Test
+    void pythonNextWeekSectionsAreMappedIntoThePublicReport() {
+        when(ai.generateGuestWeeklyReport(VISITOR_ID, NOTES)).thenReturn(Map.of(
+                "markdown", MARKDOWN,
+                "sections", Map.of(
+                        "progress", java.util.List.of("完成访客首页评审"),
+                        "blockers", java.util.List.of("文档解析偶发超时"),
+                        "nextWeek", java.util.List.of("补齐下载验收")
+                )
+        ));
+
+        Map<String, Object> result = service.generate(Map.of("visitorId", VISITOR_ID, "notes", NOTES));
+
+        assertThat(result.get("nextWeek").toString()).contains("补齐下载验收");
+        assertThat(result.get("nextPlan").toString()).contains("补齐下载验收");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sections = (Map<String, Object>) result.get("sections");
+        assertThat(sections.get("nextWeek").toString()).contains("补齐下载验收");
+        verify(ai).generateGuestWeeklyReport(VISITOR_ID, NOTES);
+    }
+
+    @Test
+    void pythonLoginRequiredIsMappedToFreeGenerationUsed() {
+        when(ai.generateGuestWeeklyReport(VISITOR_ID, NOTES))
+                .thenThrow(new GuestWeeklyReportUpstreamException(409, "login_required"));
+
+        assertThatThrownBy(() -> service.generate(Map.of("visitorId", VISITOR_ID, "notes", NOTES)))
+                .isInstanceOf(GuestWeeklyReportException.class)
+                .satisfies(error -> {
+                    GuestWeeklyReportException exception = (GuestWeeklyReportException) error;
+                    assertThat(exception.code()).isEqualTo("GUEST_FREE_GENERATION_USED");
+                    assertThat(exception.status().value()).isEqualTo(409);
+                    assertThat(exception.loginRequired()).isTrue();
+                    assertThat(exception.quotaConsumed()).isTrue();
+                });
+        verify(jdbc).update(contains("SET status = 'succeeded'"), any(), any(), eq(VISITOR_ID));
+        verify(jdbc, never()).update(contains("DELETE FROM guest_weekly_report_quota"), eq(VISITOR_ID));
+    }
+
+    @Test
+    void pythonGenerationInProgressIsNotTreatedAsQuotaUsed() {
+        when(ai.generateGuestWeeklyReport(VISITOR_ID, NOTES))
+                .thenThrow(new GuestWeeklyReportUpstreamException(409, "generation_in_progress"));
+
+        assertThatThrownBy(() -> service.generate(Map.of("visitorId", VISITOR_ID, "notes", NOTES)))
+                .isInstanceOf(GuestWeeklyReportException.class)
+                .satisfies(error -> {
+                    GuestWeeklyReportException exception = (GuestWeeklyReportException) error;
+                    assertThat(exception.code()).isEqualTo("GUEST_GENERATION_IN_PROGRESS");
+                    assertThat(exception.status().value()).isEqualTo(409);
+                    assertThat(exception.loginRequired()).isFalse();
+                    assertThat(exception.quotaConsumed()).isFalse();
+                });
+        verify(jdbc).update(contains("DELETE FROM guest_weekly_report_quota"), eq(VISITOR_ID));
+        verify(jdbc, never()).update(contains("SET status = 'succeeded'"), any(), any(), any());
     }
 
     private Map<String, Object> pythonReport() {

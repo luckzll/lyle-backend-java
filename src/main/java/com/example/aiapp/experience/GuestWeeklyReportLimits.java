@@ -5,10 +5,11 @@ package com.example.aiapp.experience;
  */
 public final class GuestWeeklyReportLimits {
 
-    public static final int MIN_NOTES_LENGTH = 1;
-    public static final int MAX_NOTES_LENGTH = 8000;
+    public static final int MIN_NOTES_LENGTH = 20;
+    public static final int MAX_NOTES_LENGTH = 4000;
     public static final int RESERVATION_TIMEOUT_SECONDS = 180;
-    public static final String PYTHON_PATH = "/ai/guest/weekly-reports/{visitorId}";
+    public static final String PYTHON_GENERATE_PATH = "/ai/experience/guest-weekly-reports/{visitorId}";
+    public static final String PYTHON_QUOTA_PATH = "/ai/experience/guest-weekly-reports/{visitorId}/quota";
     public static final String DEFAULT_TITLE = "周会纪要整理成周报";
     public static final String DEFAULT_FILENAME = "周会纪要整理成周报.md";
     public static final String SECTION_PROGRESS = "本周进展";
