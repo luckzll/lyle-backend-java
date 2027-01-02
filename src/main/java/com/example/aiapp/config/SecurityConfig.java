@@ -64,6 +64,7 @@ public class SecurityConfig {
                                 "/billing/webhooks/**",
                                 "/runtime-config",
                                 "/experience/public-events",
+                                "/experience/attribution",
                                 "/actuator/health",
                                 "/error"
                         ).permitAll()

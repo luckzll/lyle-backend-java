@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
         RateLimitProperties.class,
         TosProperties.class,
         V63FeatureProperties.class,
-        UsageProperties.class
+        UsageProperties.class,
+        ExperienceAnalyticsProperties.class
 })
 public class AppConfig {
 

@@ -16,7 +16,9 @@ import com.example.aiapp.mapper.ConversationMapper;
 import com.example.aiapp.mapper.KnowledgeBaseMapper;
 import com.example.aiapp.mapper.KnowledgeFileMapper;
 import com.example.aiapp.mapper.UserMapper;
+import com.example.aiapp.service.AcquisitionSourceService;
 import com.example.aiapp.service.AdminService;
+import com.example.aiapp.service.DownloadAnalyticsService;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -39,6 +41,8 @@ public class AdminServiceImpl implements AdminService {
     private final KnowledgeFileMapper knowledgeFileMapper;
     private final AuditLogMapper auditLogMapper;
     private final AiServiceClient aiServiceClient;
+    private final DownloadAnalyticsService downloadAnalyticsService;
+    private final AcquisitionSourceService acquisitionSourceService;
 
     public AdminServiceImpl(
             AiConfigMapper aiConfigMapper,
@@ -47,7 +51,9 @@ public class AdminServiceImpl implements AdminService {
             KnowledgeBaseMapper knowledgeBaseMapper,
             KnowledgeFileMapper knowledgeFileMapper,
             AuditLogMapper auditLogMapper,
-            AiServiceClient aiServiceClient
+            AiServiceClient aiServiceClient,
+            DownloadAnalyticsService downloadAnalyticsService,
+            AcquisitionSourceService acquisitionSourceService
     ) {
         this.aiConfigMapper = aiConfigMapper;
         this.userMapper = userMapper;
@@ -56,6 +62,8 @@ public class AdminServiceImpl implements AdminService {
         this.knowledgeFileMapper = knowledgeFileMapper;
         this.auditLogMapper = auditLogMapper;
         this.aiServiceClient = aiServiceClient;
+        this.downloadAnalyticsService = downloadAnalyticsService;
+        this.acquisitionSourceService = acquisitionSourceService;
     }
 
     @Override
@@ -105,7 +113,13 @@ public class AdminServiceImpl implements AdminService {
 
     @Override
     public Map<String, Object> experienceAnalytics(int days) {
-        return aiServiceClient.getExperienceAnalytics(Math.max(1, Math.min(days, 90)));
+        int boundedDays = Math.max(1, Math.min(days, 90));
+        Map<String, Object> analytics = new java.util.LinkedHashMap<>(
+                aiServiceClient.getExperienceAnalytics(boundedDays)
+        );
+        analytics.put("documentDownloads", downloadAnalyticsService.summarize(boundedDays));
+        analytics.put("acquisition", acquisitionSourceService.summarize(boundedDays));
+        return analytics;
     }
 
     @Override

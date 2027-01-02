@@ -1,0 +1,56 @@
+package com.example.aiapp.service;
+
+import com.example.aiapp.domain.dto.AcquisitionSourceDTO;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+
+import java.util.List;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class AcquisitionSourceServiceTest {
+
+    private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    private final AcquisitionSourceService service = new AcquisitionSourceService(jdbc);
+
+    @Test
+    void firstVisitStoresXiaohongshuSourceAgainstVisitor() {
+        service.recordVisitorFirstTouch(new AcquisitionSourceDTO(
+                "guest-visitor-01", "xiaohongshu", "social", "weekly-report", "note-a", "周报",
+                "https://www.xiaohongshu.com/explore"
+        ));
+
+        verify(jdbc).update(anyString(), eq("visitor"), eq("guest-visitor-01"), eq("guest-visitor-01"),
+                eq("xiaohongshu"), eq("social"), eq("weekly-report"), eq("note-a"), eq("周报"),
+                eq("https://www.xiaohongshu.com/explore"), any());
+    }
+
+    @Test
+    void userWithoutCampaignCopiesVisitorFirstTouch() {
+        when(jdbc.query(anyString(), any(RowMapper.class), eq("guest-visitor-01"))).thenReturn(List.of(
+                new AcquisitionSourceDTO("guest-visitor-01", "xiaohongshu", "social", "weekly-report", null, null, null)
+        ));
+
+        service.recordUserFirstTouch(42L, new AcquisitionSourceDTO(
+                "guest-visitor-01", null, null, null, null, null, null
+        ));
+
+        verify(jdbc, never()).update(anyString(), eq("visitor"), eq("guest-visitor-01"), eq("guest-visitor-01"),
+                eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), any());
+        verify(jdbc).update(anyString(), eq("user"), eq("42"), eq("guest-visitor-01"),
+                eq("xiaohongshu"), eq("social"), eq("weekly-report"), eq(null), eq(null), eq(null), any());
+    }
+
+    @Test
+    void emptyLoginSourceDoesNotCreateUserAttribution() {
+        service.recordUserFirstTouch(42L, AcquisitionSourceDTO.empty());
+        verify(jdbc, never()).update(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+}

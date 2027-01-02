@@ -1,5 +1,6 @@
 package com.example.aiapp.controller;
 
+import com.example.aiapp.domain.dto.AcquisitionSourceDTO;
 import com.example.aiapp.domain.dto.AuthRequestDTO;
 import com.example.aiapp.domain.dto.ChangePasswordRequestDTO;
 import com.example.aiapp.domain.dto.RegisterRequestDTO;
@@ -8,6 +9,7 @@ import com.example.aiapp.domain.vo.AuthResponseVO;
 import com.example.aiapp.security.AuthSessionService;
 import com.example.aiapp.security.AuthSecurityEventService;
 import com.example.aiapp.security.CurrentUser;
+import com.example.aiapp.service.AcquisitionSourceService;
 import com.example.aiapp.service.AuthService;
 import com.example.aiapp.config.AuthProperties;
 import com.example.aiapp.utils.CurrentUserUtils;
@@ -41,17 +43,20 @@ public class AuthController {
     private final AuthSessionService authSessionService;
     private final AuthSecurityEventService securityEventService;
     private final AuthProperties authProperties;
+    private final AcquisitionSourceService acquisitionSourceService;
 
     public AuthController(
             AuthService authService,
             AuthSessionService authSessionService,
             AuthSecurityEventService securityEventService,
-            AuthProperties authProperties
+            AuthProperties authProperties,
+            AcquisitionSourceService acquisitionSourceService
     ) {
         this.authService = authService;
         this.authSessionService = authSessionService;
         this.securityEventService = securityEventService;
         this.authProperties = authProperties;
+        this.acquisitionSourceService = acquisitionSourceService;
     }
 
     @PostMapping("/register")
@@ -71,6 +76,7 @@ public class AuthController {
                     request.username(), servletRequest.getRemoteAddr()
             );
             setRefreshCookie(response, session.refreshToken());
+            recordAcquisition(session.response().user().id(), request.toAcquisitionSource());
             return session.response();
         } catch (org.springframework.web.server.ResponseStatusException exception) {
             securityEventService.record(
@@ -98,6 +104,7 @@ public class AuthController {
                     request.username(), servletRequest.getRemoteAddr()
             );
             setRefreshCookie(response, session.refreshToken());
+            recordAcquisition(session.response().user().id(), null);
             return session.response();
         } catch (org.springframework.web.server.ResponseStatusException exception) {
             securityEventService.record(
@@ -195,6 +202,17 @@ public class AuthController {
             }
         }
         return ResponseEntity.status(exception.getStatusCode()).body(Map.of("detail", detail));
+    }
+
+    private void recordAcquisition(Long userId, AcquisitionSourceDTO source) {
+        if (source == null || !source.hasAnyValue()) {
+            return;
+        }
+        try {
+            acquisitionSourceService.recordUserFirstTouch(userId, source);
+        } catch (RuntimeException ignored) {
+            // Attribution must not block register or login.
+        }
     }
 
     private String readRefreshCookie(HttpServletRequest request) {
