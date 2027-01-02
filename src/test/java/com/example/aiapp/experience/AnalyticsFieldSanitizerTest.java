@@ -13,6 +13,8 @@ class AnalyticsFieldSanitizerTest {
         assertThatThrownBy(() -> AnalyticsFieldSanitizer.visitorId("anonymous-auth", true))
                 .isInstanceOf(ResponseStatusException.class);
         assertThat(AnalyticsFieldSanitizer.visitorId("guest-visitor-01", true)).isEqualTo("guest-visitor-01");
+        assertThat(AnalyticsFieldSanitizer.visitorId("550e8400-e29b-41d4-a716-446655440000", true))
+                .isEqualTo("550e8400-e29b-41d4-a716-446655440000");
     }
 
     @Test

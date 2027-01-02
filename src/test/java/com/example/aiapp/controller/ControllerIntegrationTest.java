@@ -415,7 +415,7 @@ class ControllerIntegrationTest {
         mockMvc.perform(post("/experience/public-events")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"eventType":"guest_sample_report_download_started","visitorId":"guest-visitor-01","outcome":"started","utmSource":"xiaohongshu"}
+                                {"eventType":"guest_sample_report_download_started","visitorId":"550e8400-e29b-41d4-a716-446655440000","outcome":"downloaded","page":"chat","utmSource":"xiaohongshu"}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accepted").value(true))
@@ -429,17 +429,19 @@ class ControllerIntegrationTest {
     void authenticatedDownloadEventsStayOnJavaAnalyticsPath() throws Exception {
         when(downloadAnalyticsService.recordAuthenticated(any(), any())).thenReturn(Map.of(
                 "accepted", true,
-                "firstSuccess", true
+                "firstSaveSucceeded", true,
+                "firstDownloadStarted", false
         ));
 
         mockMvc.perform(post("/experience/events")
                         .header("Authorization", bearer(42L, "lyle", "USER"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"eventType":"document_save_succeeded","outcome":"succeeded","visitorId":"guest-visitor-01"}
+                                {"eventType":"document_save_succeeded","outcome":"saved","page":"chat","visitorId":"550e8400-e29b-41d4-a716-446655440000"}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.firstSuccess").value(true));
+                .andExpect(jsonPath("$.firstSaveSucceeded").value(true))
+                .andExpect(jsonPath("$.firstDownloadStarted").value(false));
 
         verify(downloadAnalyticsService).recordAuthenticated(any(), any());
         verify(aiServiceClient, org.mockito.Mockito.never()).postJson(eq("/ai/experience/events/{userId}"), any(), eq("42"));

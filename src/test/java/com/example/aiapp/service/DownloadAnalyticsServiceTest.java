@@ -9,6 +9,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.sql.Timestamp;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,6 +25,8 @@ import static org.mockito.Mockito.when;
 
 class DownloadAnalyticsServiceTest {
 
+    private static final String VISITOR_UUID = "550e8400-e29b-41d4-a716-446655440000";
+
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final AiServiceClient ai = mock(AiServiceClient.class);
     private final AcquisitionSourceService acquisition = mock(AcquisitionSourceService.class);
@@ -38,19 +41,20 @@ class DownloadAnalyticsServiceTest {
                 new ExperienceAnalyticsProperties("qa-tester,internal-demo", "9001")
         );
         when(ai.postJson(anyString(), any(), any())).thenReturn(Map.of("accepted", true));
-        when(jdbc.queryForObject(contains("COUNT(*) FROM experience_download_event"), eq(Integer.class), any(), any(), any()))
+        when(jdbc.queryForObject(contains("COUNT(*) FROM experience_download_event"), eq(Integer.class), any(), any()))
                 .thenReturn(1);
-        when(jdbc.queryForObject(contains("user_id IS NULL"), eq(Integer.class), any(), any()))
-                .thenReturn(1);
+        when(jdbc.queryForObject(contains("MIN(created_at)"), eq(Timestamp.class), any(), any()))
+                .thenReturn(Timestamp.valueOf("2027-01-02 10:00:00"));
     }
 
     @Test
-    void authenticatedSaveSuccessKeepsOutcomeAndMarksFirstSuccess() {
+    void frontendSaveOutcomeSavedIsStoredAndForwardedWithPythonFields() {
         CurrentUser user = new CurrentUser(42L, "writer", "USER");
         Map<String, Object> result = service.recordAuthenticated(user, Map.of(
                 "eventType", "document_save_succeeded",
-                "outcome", "succeeded",
-                "visitorId", "guest-visitor-01",
+                "outcome", "saved",
+                "page", "chat",
+                "visitorId", VISITOR_UUID,
                 "utmSource", "xiaohongshu",
                 "utmMedium", "social",
                 "utmCampaign", "weekly-report",
@@ -59,37 +63,69 @@ class DownloadAnalyticsServiceTest {
 
         assertThat(result)
                 .containsEntry("accepted", true)
-                .containsEntry("firstSuccess", true)
+                .containsEntry("outcome", "saved")
+                .containsEntry("firstSaveSucceeded", true)
+                .containsEntry("firstDownloadStarted", false)
                 .containsEntry("excludedFromStats", false)
                 .containsEntry("pythonForwarded", true);
+        assertThat(result.get("firstSaveSucceededAt")).isEqualTo("2027-01-02T10:00");
+        assertThat(result).doesNotContainKey("firstSuccess");
+
+        verify(jdbc).update(contains("INSERT INTO experience_download_event"),
+                eq(42L), eq(VISITOR_UUID), eq("document_save_succeeded"), eq("saved"), eq("chat"),
+                eq("xiaohongshu"), eq("social"), eq("weekly-report"), eq(null), eq(null),
+                eq("https://www.xiaohongshu.com/explore"), eq(0), any());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
         verify(ai).postJson(eq("/ai/experience/events/{userId}"), payload.capture(), eq("42"));
         assertThat(payload.getValue())
                 .containsEntry("eventType", "document_save_succeeded")
-                .containsEntry("outcome", "succeeded")
-                .containsEntry("visitorId", "guest-visitor-01")
-                .containsEntry("utmSource", "xiaohongshu")
-                .containsEntry("utmMedium", "social")
-                .containsEntry("utmCampaign", "weekly-report")
-                .containsEntry("referrer", "https://www.xiaohongshu.com/explore");
+                .containsEntry("status", "saved")
+                .containsEntry("actionType", "save")
+                .containsEntry("page", "chat")
+                .containsEntry("internalAccount", false)
+                .containsEntry("utmSource", "xiaohongshu");
         verify(acquisition).recordUserFirstTouch(eq(42L), any());
+    }
+
+    @Test
+    void frontendDownloadOutcomeDownloadedIsAcceptedAndKeptSeparateFromSave() {
+        CurrentUser user = new CurrentUser(42L, "writer", "USER");
+        Map<String, Object> result = service.recordAuthenticated(user, Map.of(
+                "eventType", "document_download_started",
+                "outcome", "downloaded",
+                "page", "chat"
+        ));
+
+        assertThat(result)
+                .containsEntry("outcome", "downloaded")
+                .containsEntry("firstDownloadStarted", true)
+                .containsEntry("firstSaveSucceeded", false);
+        assertThat(result.get("firstDownloadStartedAt")).isEqualTo("2027-01-02T10:00");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/events/{userId}"), payload.capture(), eq("42"));
+        assertThat(payload.getValue())
+                .containsEntry("status", "downloaded")
+                .containsEntry("actionType", "download")
+                .containsEntry("page", "chat");
     }
 
     @Test
     void cancelAndFailureStayDistinctFromStartedDownload() {
         CurrentUser user = new CurrentUser(42L, "writer", "USER");
-        service.recordAuthenticated(user, Map.of("eventType", "document_download_started"));
+        service.recordAuthenticated(user, Map.of("eventType", "document_download_started", "outcome", "downloaded"));
         service.recordAuthenticated(user, Map.of("eventType", "document_save_cancelled", "outcome", "cancelled"));
         service.recordAuthenticated(user, Map.of("eventType", "document_save_failed", "outcome", "failed"));
 
         verify(ai).postJson(eq("/ai/experience/events/{userId}"), org.mockito.ArgumentMatchers.argThat(payload ->
-                "started".equals(payload.get("outcome"))), eq("42"));
+                "downloaded".equals(payload.get("status")) && "download".equals(payload.get("actionType"))), eq("42"));
         verify(ai).postJson(eq("/ai/experience/events/{userId}"), org.mockito.ArgumentMatchers.argThat(payload ->
-                "cancelled".equals(payload.get("outcome"))), eq("42"));
+                "cancelled".equals(payload.get("status")) && "cancel".equals(payload.get("actionType"))), eq("42"));
         verify(ai).postJson(eq("/ai/experience/events/{userId}"), org.mockito.ArgumentMatchers.argThat(payload ->
-                "failed".equals(payload.get("outcome"))), eq("42"));
+                "failed".equals(payload.get("status")) && "save".equals(payload.get("actionType"))), eq("42"));
     }
 
     @Test
@@ -103,24 +139,57 @@ class DownloadAnalyticsServiceTest {
     }
 
     @Test
-    void publicDownloadRequiresStableVisitorIdAndDoesNotUseAnonymousAuth() {
+    void publicGuestEventsUseRawVisitorIdAndGuestEventsPath() {
         assertThatThrownBy(() -> service.recordPublic(Map.of(
                 "eventType", "guest_sample_report_download_started"
         ))).isInstanceOf(ResponseStatusException.class);
 
         Map<String, Object> result = service.recordPublic(Map.of(
                 "eventType", "guest_sample_report_download_started",
-                "visitorId", "guest-visitor-02",
+                "outcome", "downloaded",
+                "page", "chat",
+                "visitorId", VISITOR_UUID,
                 "utmSource", "xiaohongshu"
         ));
 
-        assertThat(result).containsEntry("firstSuccess", true);
-        verify(ai).postJson(eq("/ai/experience/events/{userId}"), any(), eq("guest:guest-visitor-02"));
+        assertThat(result)
+                .containsEntry("stored", true)
+                .containsEntry("outcome", "downloaded")
+                .containsEntry("pythonForwarded", true);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/guest-events/{visitorId}"), payload.capture(), eq(VISITOR_UUID));
+        verify(ai, never()).postJson(eq("/ai/experience/events/{userId}"), any(), eq("guest:" + VISITOR_UUID));
         verify(ai, never()).postJson(anyString(), any(), eq("anonymous-auth"));
+        assertThat(payload.getValue())
+                .containsEntry("status", "downloaded")
+                .containsEntry("actionType", "sample_report")
+                .containsEntry("page", "guest")
+                .containsEntry("internalAccount", false);
     }
 
     @Test
-    void adminAndConfiguredAccountsAreExcludedFromStats() {
+    void guestSampleFailureIsStoredEvenThoughPythonCurrentlyRequiresDownloaded() {
+        Map<String, Object> result = service.recordPublic(Map.of(
+                "eventType", "guest_sample_report_download_started",
+                "outcome", "failed",
+                "page", "chat",
+                "visitorId", VISITOR_UUID
+        ));
+
+        assertThat(result)
+                .containsEntry("stored", true)
+                .containsEntry("outcome", "failed")
+                .containsEntry("pythonForwarded", false);
+        verify(jdbc).update(contains("INSERT INTO experience_download_event"),
+                eq(null), eq(VISITOR_UUID), eq("guest_sample_report_download_started"), eq("failed"), eq("chat"),
+                eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), eq(0), any());
+        verify(ai, never()).postJson(anyString(), any(), any());
+    }
+
+    @Test
+    void adminAndConfiguredAccountsAreExcludedFromStatsAndMarkedInternalForPython() {
         assertThat(service.isInternalAccount(new CurrentUser(1L, "admin", "ADMIN"))).isTrue();
         assertThat(service.isInternalAccount(new CurrentUser(7L, "QA-Tester", "USER"))).isTrue();
         assertThat(service.isInternalAccount(new CurrentUser(9001L, "listed-id", "USER"))).isTrue();
@@ -128,11 +197,16 @@ class DownloadAnalyticsServiceTest {
 
         Map<String, Object> result = service.recordAuthenticated(
                 new CurrentUser(1L, "admin", "ADMIN"),
-                Map.of("eventType", "document_save_succeeded", "outcome", "succeeded")
+                Map.of("eventType", "document_save_succeeded", "outcome", "saved")
         );
         assertThat(result)
                 .containsEntry("excludedFromStats", true)
-                .containsEntry("firstSuccess", false);
+                .containsEntry("firstSaveSucceeded", false);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(ai).postJson(eq("/ai/experience/events/{userId}"), payload.capture(), eq("1"));
+        assertThat(payload.getValue()).containsEntry("internalAccount", true);
     }
 
     @Test
@@ -140,10 +214,23 @@ class DownloadAnalyticsServiceTest {
         when(ai.postJson(anyString(), any(), any())).thenThrow(new RuntimeException("python unavailable"));
         Map<String, Object> result = service.recordAuthenticated(
                 new CurrentUser(42L, "writer", "USER"),
-                Map.of("eventType", "document_download_started")
+                Map.of("eventType", "document_download_started", "outcome", "downloaded")
         );
         assertThat(result)
                 .containsEntry("stored", true)
                 .containsEntry("pythonForwarded", false);
+    }
+
+    @Test
+    void compatibleStartedAndSucceededOutcomesAreCanonicalized() {
+        CurrentUser user = new CurrentUser(42L, "writer", "USER");
+        assertThat(service.recordAuthenticated(user, Map.of(
+                "eventType", "document_download_started",
+                "outcome", "started"
+        ))).containsEntry("outcome", "downloaded");
+        assertThat(service.recordAuthenticated(user, Map.of(
+                "eventType", "document_save_succeeded",
+                "outcome", "succeeded"
+        ))).containsEntry("outcome", "saved");
     }
 }

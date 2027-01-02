@@ -53,21 +53,20 @@ public class DownloadAnalyticsService {
         NormalizedEvent event = normalize(request, false);
         boolean excluded = isInternalAccount(user);
         acquisition.recordUserFirstTouch(user.id(), event.source());
-        boolean firstSuccess = persist(user.id(), event, excluded);
-        boolean pythonForwarded = forward(String.valueOf(user.id()), event, user.id(), excluded);
+        FirstMarks marks = persist(user.id(), event, excluded);
+        boolean pythonForwarded = forwardAuthenticated(String.valueOf(user.id()), event, excluded);
         markForwarded(user.id(), event, pythonForwarded);
-        return response(event, firstSuccess, excluded, pythonForwarded);
+        return response(event, marks, excluded, pythonForwarded);
     }
 
     @Transactional
     public Map<String, Object> recordPublic(Map<String, Object> request) {
         NormalizedEvent event = normalize(request, true);
         acquisition.recordVisitorFirstTouch(event.source());
-        boolean firstSuccess = persist(null, event, false);
-        String pythonUserId = "guest:" + event.visitorId();
-        boolean pythonForwarded = forward(pythonUserId, event, null, false);
+        FirstMarks marks = persist(null, event, false);
+        boolean pythonForwarded = forwardGuest(event);
         markForwarded(null, event, pythonForwarded);
-        return response(event, firstSuccess, false, pythonForwarded);
+        return response(event, marks, false, pythonForwarded);
     }
 
     public Map<String, Object> summarize(int days) {
@@ -88,23 +87,9 @@ public class DownloadAnalyticsService {
                 },
                 days
         );
-        Long firstSuccessUsers = jdbc.queryForObject(
-                """
-                SELECT COUNT(*) FROM (
-                  SELECT user_id
-                  FROM experience_download_event
-                  WHERE user_id IS NOT NULL
-                    AND excluded_from_stats = 0
-                    AND event_type = 'document_save_succeeded'
-                    AND outcome = 'succeeded'
-                  GROUP BY user_id
-                  HAVING MIN(created_at) >= DATE_SUB(NOW(6), INTERVAL ? DAY)
-                ) first_success
-                """,
-                Long.class,
-                days
-        );
-        Long firstSuccessVisitors = jdbc.queryForObject(
+        Long firstDownloadStartedUsers = countFirstUsers(days, DownloadEventTypes.DOCUMENT_DOWNLOAD_STARTED);
+        Long firstSaveSucceededUsers = countFirstUsers(days, DownloadEventTypes.DOCUMENT_SAVE_SUCCEEDED);
+        Long firstGuestSampleVisitors = jdbc.queryForObject(
                 """
                 SELECT COUNT(*) FROM (
                   SELECT visitor_id
@@ -113,6 +98,7 @@ public class DownloadAnalyticsService {
                     AND visitor_id IS NOT NULL
                     AND excluded_from_stats = 0
                     AND event_type = 'guest_sample_report_download_started'
+                    AND outcome IN ('downloaded', 'started')
                   GROUP BY visitor_id
                   HAVING MIN(created_at) >= DATE_SUB(NOW(6), INTERVAL ? DAY)
                 ) first_guest
@@ -135,9 +121,14 @@ public class DownloadAnalyticsService {
         summary.put("saveCancelled", counts.getOrDefault(DownloadEventTypes.DOCUMENT_SAVE_CANCELLED, 0L));
         summary.put("saveFailed", counts.getOrDefault(DownloadEventTypes.DOCUMENT_SAVE_FAILED, 0L));
         summary.put("guestSampleDownloadStarted", counts.getOrDefault(DownloadEventTypes.GUEST_SAMPLE_REPORT_DOWNLOAD_STARTED, 0L));
-        summary.put("firstSuccessUsers", firstSuccessUsers == null ? 0L : firstSuccessUsers);
-        summary.put("firstSuccessVisitors", firstSuccessVisitors == null ? 0L : firstSuccessVisitors);
+        summary.put("firstDownloadStartedUsers", firstDownloadStartedUsers == null ? 0L : firstDownloadStartedUsers);
+        summary.put("firstSaveSucceededUsers", firstSaveSucceededUsers == null ? 0L : firstSaveSucceededUsers);
+        summary.put("firstGuestSampleDownloadVisitors", firstGuestSampleVisitors == null ? 0L : firstGuestSampleVisitors);
         summary.put("excludedInternalEvents", excluded == null ? 0L : excluded);
+        summary.put(
+                "firstSuccessDefinition",
+                "发起下载与确认保存分开统计：firstDownloadStartedUsers 只看 document_download_started，firstSaveSucceededUsers 只看 document_save_succeeded。"
+        );
         return summary;
     }
 
@@ -154,7 +145,26 @@ public class DownloadAnalyticsService {
         return user.id() != null && excludedUserIds().contains(String.valueOf(user.id()));
     }
 
-    private boolean persist(Long userId, NormalizedEvent event, boolean excluded) {
+    private Long countFirstUsers(int days, String eventType) {
+        return jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM (
+                  SELECT user_id
+                  FROM experience_download_event
+                  WHERE user_id IS NOT NULL
+                    AND excluded_from_stats = 0
+                    AND event_type = ?
+                  GROUP BY user_id
+                  HAVING MIN(created_at) >= DATE_SUB(NOW(6), INTERVAL ? DAY)
+                ) first_success
+                """,
+                Long.class,
+                eventType,
+                days
+        );
+    }
+
+    private FirstMarks persist(Long userId, NormalizedEvent event, boolean excluded) {
         jdbc.update(
                 """
                 INSERT INTO experience_download_event (
@@ -177,55 +187,109 @@ public class DownloadAnalyticsService {
                 excluded ? 1 : 0,
                 Timestamp.valueOf(LocalDateTime.now())
         );
-        if (excluded || !DownloadEventTypes.isSuccess(event.eventType(), event.outcome())) {
-            return false;
+        if (excluded) {
+            return FirstMarks.none();
         }
+        String firstDownloadAt = earliest(userId, event.visitorId(), DownloadEventTypes.DOCUMENT_DOWNLOAD_STARTED);
+        String firstSaveAt = earliest(userId, event.visitorId(), DownloadEventTypes.DOCUMENT_SAVE_SUCCEEDED);
+        boolean firstDownload = DownloadEventTypes.isDownloadStartedSuccess(event.eventType(), event.outcome())
+                && countEvents(userId, event.visitorId(), DownloadEventTypes.DOCUMENT_DOWNLOAD_STARTED) == 1;
+        boolean firstSave = DownloadEventTypes.isSaveSucceeded(event.eventType(), event.outcome())
+                && countEvents(userId, event.visitorId(), DownloadEventTypes.DOCUMENT_SAVE_SUCCEEDED) == 1;
+        return new FirstMarks(firstDownload, firstSave, firstDownloadAt, firstSaveAt);
+    }
+
+    private int countEvents(Long userId, String visitorId, String eventType) {
+        Integer count;
         if (userId != null) {
-            Integer count = jdbc.queryForObject(
+            count = jdbc.queryForObject(
                     """
                     SELECT COUNT(*) FROM experience_download_event
-                    WHERE user_id = ? AND event_type = ? AND outcome = ? AND excluded_from_stats = 0
+                    WHERE user_id = ? AND event_type = ? AND excluded_from_stats = 0
                     """,
                     Integer.class,
                     userId,
-                    event.eventType(),
-                    event.outcome()
+                    eventType
             );
-            return count != null && count == 1;
+        } else {
+            count = jdbc.queryForObject(
+                    """
+                    SELECT COUNT(*) FROM experience_download_event
+                    WHERE user_id IS NULL AND visitor_id = ? AND event_type = ? AND excluded_from_stats = 0
+                    """,
+                    Integer.class,
+                    visitorId,
+                    eventType
+            );
         }
-        Integer count = jdbc.queryForObject(
-                """
-                SELECT COUNT(*) FROM experience_download_event
-                WHERE user_id IS NULL AND visitor_id = ? AND event_type = ? AND excluded_from_stats = 0
-                """,
-                Integer.class,
-                event.visitorId(),
-                event.eventType()
-        );
-        return count != null && count == 1;
+        return count == null ? 0 : count;
     }
 
-    private boolean forward(String pythonUserId, NormalizedEvent event, Long userId, boolean excluded) {
+    private String earliest(Long userId, String visitorId, String eventType) {
+        Timestamp timestamp;
+        if (userId != null) {
+            timestamp = jdbc.queryForObject(
+                    """
+                    SELECT MIN(created_at) FROM experience_download_event
+                    WHERE user_id = ? AND event_type = ? AND excluded_from_stats = 0
+                    """,
+                    Timestamp.class,
+                    userId,
+                    eventType
+            );
+        } else {
+            timestamp = jdbc.queryForObject(
+                    """
+                    SELECT MIN(created_at) FROM experience_download_event
+                    WHERE user_id IS NULL AND visitor_id = ? AND event_type = ? AND excluded_from_stats = 0
+                    """,
+                    Timestamp.class,
+                    visitorId,
+                    eventType
+            );
+        }
+        return timestamp == null ? null : timestamp.toLocalDateTime().toString();
+    }
+
+    private boolean forwardAuthenticated(String userId, NormalizedEvent event, boolean excluded) {
+        if (!DownloadEventTypes.pythonAcceptsGuestSample(event.eventType(), event.outcome())) {
+            return false;
+        }
+        return postPython("/ai/experience/events/{userId}", pythonPayload(event, excluded), userId);
+    }
+
+    private boolean forwardGuest(NormalizedEvent event) {
+        if (!DownloadEventTypes.pythonAcceptsGuestSample(event.eventType(), event.outcome())) {
+            log.warn("Python guest sample contract currently requires status downloaded; stored failed guest sample locally");
+            return false;
+        }
+        return postPython("/ai/experience/guest-events/{visitorId}", pythonPayload(event, false), event.visitorId());
+    }
+
+    private Map<String, Object> pythonPayload(NormalizedEvent event, boolean internalAccount) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("eventType", event.eventType());
         payload.put("visitorId", event.visitorId());
         payload.put("outcome", event.outcome());
-        payload.put("page", event.page());
-        payload.put("utmSource", event.source().utmSource());
-        payload.put("utmMedium", event.source().utmMedium());
-        payload.put("utmCampaign", event.source().utmCampaign());
-        payload.put("utmContent", event.source().utmContent());
-        payload.put("utmTerm", event.source().utmTerm());
+        payload.put("status", DownloadEventTypes.pythonStatus(event.eventType(), event.outcome()));
+        payload.put("actionType", DownloadEventTypes.pythonActionType(event.eventType()));
+        payload.put("page", DownloadEventTypes.pythonPage(event.eventType(), event.page()));
+        payload.put("utmSource", clipForPython(event.source().utmSource()));
+        payload.put("utmMedium", clipForPython(event.source().utmMedium()));
+        payload.put("utmCampaign", clipForPython(event.source().utmCampaign()));
+        payload.put("utmContent", clipForPython(event.source().utmContent()));
+        payload.put("utmTerm", clipForPython(event.source().utmTerm()));
         payload.put("referrer", event.source().referrer());
-        payload.put("excludedFromStats", excluded);
-        if (userId != null) {
-            payload.put("userId", String.valueOf(userId));
-        }
+        payload.put("internalAccount", internalAccount);
+        return payload;
+    }
+
+    private boolean postPython(String path, Map<String, Object> payload, String actorId) {
         try {
-            ai.postJson("/ai/experience/events/{userId}", payload, pythonUserId);
-            return true;
+            Map<String, Object> response = ai.postJson(path, payload, actorId);
+            return response != null && !Boolean.FALSE.equals(response.get("accepted"));
         } catch (RuntimeException exception) {
-            log.warn("Python product-event store did not accept download event {}", event.eventType());
+            log.warn("Python product-event store did not accept download event {}", payload.get("eventType"));
             return false;
         }
     }
@@ -277,14 +341,14 @@ public class DownloadAnalyticsService {
         if (!DownloadEventTypes.isDownloadEvent(eventType)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unsupported download event");
         }
-        String expected = DownloadEventTypes.expectedOutcome(eventType);
         String outcome = AnalyticsFieldSanitizer.outcome(stringValue(request.get("outcome")));
         if (outcome == null) {
-            outcome = expected;
+            outcome = DownloadEventTypes.defaultOutcome(eventType);
         }
-        if (!expected.equals(outcome)) {
+        if (!DownloadEventTypes.isAllowedOutcome(eventType, outcome)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "outcome does not match eventType");
         }
+        outcome = DownloadEventTypes.canonicalOutcome(eventType, outcome);
         String visitorId = AnalyticsFieldSanitizer.visitorId(stringValue(request.get("visitorId")), visitorRequired);
         AcquisitionSourceDTO source = new AcquisitionSourceDTO(
                 visitorId,
@@ -306,7 +370,7 @@ public class DownloadAnalyticsService {
 
     private Map<String, Object> response(
             NormalizedEvent event,
-            boolean firstSuccess,
+            FirstMarks marks,
             boolean excluded,
             boolean pythonForwarded
     ) {
@@ -315,7 +379,10 @@ public class DownloadAnalyticsService {
         body.put("stored", true);
         body.put("eventType", event.eventType());
         body.put("outcome", event.outcome());
-        body.put("firstSuccess", firstSuccess);
+        body.put("firstDownloadStarted", marks.firstDownloadStarted());
+        body.put("firstSaveSucceeded", marks.firstSaveSucceeded());
+        body.put("firstDownloadStartedAt", marks.firstDownloadStartedAt());
+        body.put("firstSaveSucceededAt", marks.firstSaveSucceededAt());
         body.put("excludedFromStats", excluded);
         body.put("pythonForwarded", pythonForwarded);
         return body;
@@ -341,6 +408,13 @@ public class DownloadAnalyticsService {
                 .toList();
     }
 
+    private static String clipForPython(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= 64 ? value : value.substring(0, 64);
+    }
+
     private static String stringValue(Object value) {
         return value == null ? null : String.valueOf(value);
     }
@@ -352,5 +426,16 @@ public class DownloadAnalyticsService {
             String page,
             AcquisitionSourceDTO source
     ) {
+    }
+
+    private record FirstMarks(
+            boolean firstDownloadStarted,
+            boolean firstSaveSucceeded,
+            String firstDownloadStartedAt,
+            String firstSaveSucceededAt
+    ) {
+        static FirstMarks none() {
+            return new FirstMarks(false, false, null, null);
+        }
     }
 }
